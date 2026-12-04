@@ -332,6 +332,12 @@ func TestDestroyedObjectSafetyBothBackends(t *testing.T) {
 			t.Fatalf("[%s] Bind(nil iface) expected error, got nil", conn.BackendName())
 		}
 
+		// Embedded NUL in string argument must be rejected identically on both backends.
+		if _, err := reg.Bind(compName, &wlx.InterfaceDesc{Name: "bad\x00name"}, 1); err == nil {
+			_ = conn.Close()
+			t.Fatalf("[%s] embedded NUL string expected error, got nil", conn.BackendName())
+		}
+
 		// Cross-connection Object must be rejected.
 		conn2, err := wlx.Connect(wlx.Options{Backend: b})
 		if err != nil {

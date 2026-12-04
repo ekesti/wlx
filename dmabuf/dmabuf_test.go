@@ -68,6 +68,10 @@ func TestDRMSyncobjKernelIoctls(t *testing.T) {
 	if !dmabuf.IsTimeout(err) {
 		t.Fatalf("expected timeout waiting 5ms on unsubmitted point 5, got %v", err)
 	}
+	_, err = node.TimelineWait([]dmabuf.SyncobjHandle{tl}, []uint64{5}, 0, dmabuf.SyncobjWaitAvailable)
+	if !dmabuf.IsTimeout(err) {
+		t.Fatalf("expected timeout polling WAIT_AVAILABLE on unsubmitted point 5, got %v", err)
+	}
 
 	// 4. Wire eventfd to point 5, signal point 5 via the imported alias handle,
 	//    and verify eventfd fires + TimelineQuery & TimelineWait observe point 5.

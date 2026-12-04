@@ -47,6 +47,11 @@ type objEntry struct {
 	zombie  bool
 }
 
+type queuedFD struct {
+	fd       int
+	msgStart uint64 // stream byte offset where this FD's message begins
+}
+
 // Conn is a pure-Go Wayland wire protocol connection implementing wlx.Transport.
 type Conn struct {
 	mu       sync.Mutex
@@ -63,8 +68,9 @@ type Conn struct {
 	// Server-allocated object table (IDs >= 0xFF000000).
 	serverObjs map[uint32]*objEntry
 
-	outBytes []byte
-	outFDs   []int
+	outBytes   []byte
+	outFDs     []queuedFD
+	outSentPos uint64
 
 	inBytes []byte
 	inOff   int
@@ -174,8 +180,8 @@ func (c *Conn) Close() error {
 	c.closed = true
 	fd := c.fd
 	c.fd = -1
-	for _, f := range c.outFDs {
-		_ = unix.Close(f)
+	for _, q := range c.outFDs {
+		_ = unix.Close(q.fd)
 	}
 	c.outFDs = nil
 	for _, f := range c.inFDs {
@@ -367,17 +373,33 @@ func (c *Conn) Flush() error {
 		return c.fatalErr
 	}
 
+	var fdBatch [maxFDsPerSendmsg]int
 	for len(c.outBytes) > 0 {
 		var oob []byte
 		fdCount := min(len(c.outFDs), maxFDsPerSendmsg)
 		if fdCount > 0 {
-			oob = unix.UnixRights(c.outFDs[:fdCount]...)
+			for i := 0; i < fdCount; i++ {
+				fdBatch[i] = c.outFDs[i].fd
+			}
+			oob = unix.UnixRights(fdBatch[:fdCount]...)
 		}
-		// If more FDs remain than fit in one sendmsg, send only 1 byte with
-		// this batch so remaining FDs still have payload bytes to ride on.
+		// Pace outbound bytes to the start of the next FD batch's first message
+		// so the compositor receives each <=28-FD batch together with its
+		// message bytes and immediately drains its fds_in ring buffer.
 		sendBytes := c.outBytes
-		if len(c.outFDs) > maxFDsPerSendmsg && len(sendBytes) > 1 {
-			sendBytes = sendBytes[:1]
+		if len(c.outFDs) > fdCount && len(sendBytes) > 1 {
+			nextMsgStart := c.outFDs[fdCount].msgStart
+			limit := 1
+			if nextMsgStart > c.outSentPos {
+				delta := int(nextMsgStart - c.outSentPos)
+				if delta > limit {
+					limit = delta
+				}
+			}
+			if limit >= len(sendBytes) {
+				limit = len(sendBytes) - 1
+			}
+			sendBytes = sendBytes[:limit]
 		}
 
 		n, err := unix.SendmsgN(c.fd, sendBytes, oob, nil, unix.MSG_NOSIGNAL|unix.MSG_DONTWAIT)
@@ -403,6 +425,10 @@ func (c *Conn) Flush() error {
 					c.fatalErr = fmt.Errorf("wlx/wire: pollout: %w", perr)
 					return c.fatalErr
 				}
+				if pfd[0].Revents&unix.POLLNVAL != 0 {
+					c.fatalErr = wlx.ErrDisconnected
+					return c.fatalErr
+				}
 				continue
 			}
 			c.fatalErr = fmt.Errorf("wlx/wire: sendmsg: %w", err)
@@ -416,12 +442,13 @@ func (c *Conn) Flush() error {
 		// Linux AF_UNIX SOCK_STREAM delivers ancillary FDs with the first byte sent.
 		if fdCount > 0 {
 			for i := 0; i < fdCount; i++ {
-				_ = unix.Close(c.outFDs[i])
+				_ = unix.Close(c.outFDs[i].fd)
 			}
 			copy(c.outFDs, c.outFDs[fdCount:])
 			c.outFDs = c.outFDs[:len(c.outFDs)-fdCount]
 		}
 
+		c.outSentPos += uint64(n)
 		if n == len(c.outBytes) {
 			c.outBytes = c.outBytes[:0]
 		} else {
@@ -482,11 +509,6 @@ func (c *Conn) ReadEvents() error {
 			c.fatalErr = fmt.Errorf("wlx/wire: recvmsg: %w", err)
 			return c.fatalErr
 		}
-		if flags&unix.MSG_CTRUNC != 0 {
-			c.fatalErr = fmt.Errorf("wlx/wire: ancillary control message truncated (MSG_CTRUNC)")
-			return c.fatalErr
-		}
-
 		var gotFDs []int
 		if oobn > 0 {
 			scms, perr := unix.ParseSocketControlMessage(c.recvOOB[:oobn])
@@ -499,6 +521,14 @@ func (c *Conn) ReadEvents() error {
 					gotFDs = append(gotFDs, fds...)
 				}
 			}
+		}
+		// Close any non-truncated FDs installed by the kernel before failing on MSG_CTRUNC.
+		if flags&unix.MSG_CTRUNC != 0 {
+			for _, f := range gotFDs {
+				_ = unix.Close(f)
+			}
+			c.fatalErr = fmt.Errorf("wlx/wire: ancillary control message truncated (MSG_CTRUNC)")
+			return c.fatalErr
 		}
 
 		if n == 0 && len(gotFDs) == 0 {
@@ -693,7 +723,12 @@ func (c *Conn) Roundtrip() error {
 		if !ready {
 			continue
 		}
-		pfd := []unix.PollFd{{Fd: int32(c.DisplayFD()), Events: unix.POLLIN}}
+		fd := c.DisplayFD()
+		if fd < 0 {
+			c.CancelRead()
+			return wlx.ErrDisconnected
+		}
+		pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 		for {
 			_, perr := unix.Poll(pfd, -1)
 			if perr == nil {
@@ -704,6 +739,10 @@ func (c *Conn) Roundtrip() error {
 			}
 			c.CancelRead()
 			return fmt.Errorf("wlx/wire: roundtrip poll: %w", perr)
+		}
+		if pfd[0].Revents&unix.POLLNVAL != 0 {
+			c.CancelRead()
+			return wlx.ErrDisconnected
 		}
 		if err := c.ReadEvents(); err != nil {
 			return err

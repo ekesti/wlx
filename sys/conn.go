@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -339,6 +340,9 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 					return wlx.Object{}, fmt.Errorf("wlx/sys: %s arg %d: null string for non-nullable argument", msg.Name, i)
 				}
 			} else {
+				if strings.IndexByte(a.Str, 0) >= 0 {
+					return wlx.Object{}, fmt.Errorf("wlx/sys: %s arg %d: string contains embedded NUL byte", msg.Name, i)
+				}
 				cs := cstring(a.Str)
 				keepBytes = append(keepBytes, cs)
 				rawArgs[i] = uint64(uintptr(unsafe.Pointer(&cs[0])))
@@ -466,6 +470,9 @@ func (c *Conn) Flush() error {
 			}
 			if perr != nil && !errors.Is(perr, unix.EINTR) {
 				return fmt.Errorf("wlx/sys: flush pollout: %w", perr)
+			}
+			if pfd[0].Revents&unix.POLLNVAL != 0 {
+				return wlx.ErrDisconnected
 			}
 			continue
 		}

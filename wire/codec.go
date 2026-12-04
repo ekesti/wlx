@@ -5,6 +5,7 @@ package wire
 import (
 	"encoding/binary"
 	"fmt"
+	"strings"
 
 	"github.com/ekesti/wlx"
 	"golang.org/x/sys/unix"
@@ -24,11 +25,12 @@ func pad4(n int) int {
 func (c *Conn) encodeRequestLocked(objID uint32, opcode uint16, msg *wlx.MsgDesc, newID uint32, args []wlx.Arg) error {
 	startOff := len(c.outBytes)
 	startFDs := len(c.outFDs)
+	msgStartPos := c.outSentPos + uint64(startOff)
 
 	rollback := func(err error) error {
 		c.outBytes = c.outBytes[:startOff]
-		for _, fd := range c.outFDs[startFDs:] {
-			_ = unix.Close(fd)
+		for _, q := range c.outFDs[startFDs:] {
+			_ = unix.Close(q.fd)
 		}
 		c.outFDs = c.outFDs[:startFDs]
 		return err
@@ -77,7 +79,13 @@ func (c *Conn) encodeRequestLocked(objID uint32, opcode uint16, msg *wlx.MsgDesc
 				}
 				c.outBytes = binary.LittleEndian.AppendUint32(c.outBytes, 0)
 			} else {
+				if strings.IndexByte(a.Str, 0) >= 0 {
+					return rollback(fmt.Errorf("wlx/wire: %s arg %d: string contains embedded NUL byte", msg.Name, i))
+				}
 				n := len(a.Str) + 1 // Wayland string length includes NUL terminator.
+				if n > maxMsgSize-headerSize {
+					return rollback(fmt.Errorf("wlx/wire: %s arg %d: string too large (%d bytes)", msg.Name, i, n))
+				}
 				c.outBytes = binary.LittleEndian.AppendUint32(c.outBytes, uint32(n))
 				c.outBytes = append(c.outBytes, a.Str...)
 				c.outBytes = append(c.outBytes, 0)
@@ -88,6 +96,9 @@ func (c *Conn) encodeRequestLocked(objID uint32, opcode uint16, msg *wlx.MsgDesc
 
 		case 'a':
 			n := len(a.Bytes)
+			if n > maxMsgSize-headerSize {
+				return rollback(fmt.Errorf("wlx/wire: %s arg %d: array too large (%d bytes)", msg.Name, i, n))
+			}
 			c.outBytes = binary.LittleEndian.AppendUint32(c.outBytes, uint32(n))
 			c.outBytes = append(c.outBytes, a.Bytes...)
 			for p := pad4(n) - n; p > 0; p-- {
@@ -103,7 +114,7 @@ func (c *Conn) encodeRequestLocked(objID uint32, opcode uint16, msg *wlx.MsgDesc
 			if err != nil {
 				return rollback(fmt.Errorf("wlx/wire: dup fd %d: %w", fd, err))
 			}
-			c.outFDs = append(c.outFDs, dupFD)
+			c.outFDs = append(c.outFDs, queuedFD{fd: dupFD, msgStart: msgStartPos})
 
 		default:
 			return rollback(fmt.Errorf("wlx/wire: unknown signature char %q in %s", typ, msg.Name))

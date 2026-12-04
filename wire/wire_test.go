@@ -370,6 +370,8 @@ func TestWireFlushMoreThan64FDs(t *testing.T) {
 	go func() { flushErr <- conn.Flush() }()
 
 	var gotFDs []int
+	maxFDsInOneRecv := 0
+	firstBatchBytes := 0
 	buf := make([]byte, 4096)
 	oob := make([]byte, unix.CmsgSpace(128*4))
 	for len(gotFDs) < count {
@@ -377,12 +379,20 @@ func TestWireFlushMoreThan64FDs(t *testing.T) {
 		if rerr != nil {
 			t.Fatalf("server recvmsg: %v", rerr)
 		}
+		if firstBatchBytes == 0 && n > 0 {
+			firstBatchBytes = n
+		}
 		if oobn > 0 {
 			scms, _ := unix.ParseSocketControlMessage(oob[:oobn])
+			batchFDs := 0
 			for _, scm := range scms {
 				if r, perr := unix.ParseUnixRights(&scm); perr == nil {
 					gotFDs = append(gotFDs, r...)
+					batchFDs += len(r)
 				}
+			}
+			if batchFDs > maxFDsInOneRecv {
+				maxFDsInOneRecv = batchFDs
 			}
 		}
 		if n == 0 && oobn == 0 {
@@ -391,6 +401,12 @@ func TestWireFlushMoreThan64FDs(t *testing.T) {
 	}
 	if err := <-flushErr; err != nil {
 		t.Fatalf("Flush: %v", err)
+	}
+	if maxFDsInOneRecv > 28 {
+		t.Fatalf("single sendmsg exceeded libwayland MAX_FDS_OUT (28): got %d FDs", maxFDsInOneRecv)
+	}
+	if firstBatchBytes < 28*16 {
+		t.Fatalf("expected first FD batch to pace its message bytes together (>=%dB), got %dB", 28*16, firstBatchBytes)
 	}
 	if len(gotFDs) != count {
 		t.Fatalf("server received %d FDs, want %d", len(gotFDs), count)

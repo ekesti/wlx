@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 )
 
 // Backend selects which Wayland transport backend Connect should use.
@@ -31,11 +32,23 @@ type Options struct {
 // Backends register themselves via RegisterBackend when imported.
 type Opener func(opts Options) (Transport, error)
 
-var openers = map[Backend]Opener{}
+var (
+	openersMu sync.RWMutex
+	openers   = map[Backend]Opener{}
+)
 
 // RegisterBackend registers a Transport opener for wire or sys.
 func RegisterBackend(b Backend, fn Opener) {
+	openersMu.Lock()
 	openers[b] = fn
+	openersMu.Unlock()
+}
+
+func getOpener(b Backend) Opener {
+	openersMu.RLock()
+	fn := openers[b]
+	openersMu.RUnlock()
+	return fn
 }
 
 // Connect opens a Wayland connection using the requested backend.
@@ -53,7 +66,7 @@ func Connect(opts Options) (Transport, error) {
 	}
 
 	if b != BackendAuto {
-		fn := openers[b]
+		fn := getOpener(b)
 		if fn == nil {
 			return nil, fmt.Errorf("%w: backend %d not registered", ErrUnsupported, b)
 		}
@@ -61,14 +74,14 @@ func Connect(opts Options) (Transport, error) {
 	}
 
 	var wireErr error
-	if fn := openers[BackendWire]; fn != nil {
+	if fn := getOpener(BackendWire); fn != nil {
 		t, err := fn(opts)
 		if err == nil {
 			return t, nil
 		}
 		wireErr = err
 	}
-	if fn := openers[BackendSys]; fn != nil {
+	if fn := getOpener(BackendSys); fn != nil {
 		t, err := fn(opts)
 		if err == nil {
 			return t, nil
