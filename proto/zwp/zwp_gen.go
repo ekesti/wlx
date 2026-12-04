@@ -20,176 +20,32 @@ var TextInputManagerV3Interface = wlx.InterfaceDesc{
 
 func init() {
 	TextInputV3Interface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "enable",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "disable",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_surrounding_text",
-			Signature:  "sii",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgString, wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_text_change_cause",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_content_type",
-			Signature:  "uu",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_cursor_rectangle",
-			Signature:  "iiii",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt, wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "commit",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_available_actions",
-			Signature:  "2a",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgArray},
-			Since:      2,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "show_input_panel",
-			Signature:  "2",
-			Since:      2,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "hide_input_panel",
-			Signature:  "2",
-			Since:      2,
-			NewIDIndex: -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "enable", Signature: ""},
+		{Name: "disable", Signature: ""},
+		{Name: "set_surrounding_text", Signature: "sii", Types: []*wlx.InterfaceDesc{nil, nil, nil}},
+		{Name: "set_text_change_cause", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "set_content_type", Signature: "uu", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "set_cursor_rectangle", Signature: "iiii", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil}},
+		{Name: "commit", Signature: ""},
+		{Name: "set_available_actions", Signature: "2a", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "show_input_panel", Signature: "2"},
+		{Name: "hide_input_panel", Signature: "2"},
 	}
 	TextInputV3Interface.Events = []wlx.MsgDesc{
-		{
-			Name:       "enter",
-			Signature:  "o",
-			Types:      []*wlx.InterfaceDesc{&core.SurfaceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "leave",
-			Signature:  "o",
-			Types:      []*wlx.InterfaceDesc{&core.SurfaceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "preedit_string",
-			Signature:  "?sii",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgString, wlx.ArgInt, wlx.ArgInt},
-			Nullable:   []bool{true, false, false},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "commit_string",
-			Signature:  "?s",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgString},
-			Nullable:   []bool{true},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "delete_surrounding_text",
-			Signature:  "uu",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "done",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "action",
-			Signature:  "2uu",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgUint},
-			Since:      2,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "language",
-			Signature:  "2s",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgString},
-			Since:      2,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "preedit_hint",
-			Signature:  "2uuu",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgUint, wlx.ArgUint},
-			Since:      2,
-			NewIDIndex: -1,
-		},
+		{Name: "enter", Signature: "o", Types: []*wlx.InterfaceDesc{&core.SurfaceInterface}},
+		{Name: "leave", Signature: "o", Types: []*wlx.InterfaceDesc{&core.SurfaceInterface}},
+		{Name: "preedit_string", Signature: "?sii", Types: []*wlx.InterfaceDesc{nil, nil, nil}},
+		{Name: "commit_string", Signature: "?s", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "delete_surrounding_text", Signature: "uu", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "done", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "action", Signature: "2uu", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "language", Signature: "2s", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "preedit_hint", Signature: "2uuu", Types: []*wlx.InterfaceDesc{nil, nil, nil}},
 	}
 	TextInputManagerV3Interface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "get_text_input",
-			Signature:  "no",
-			Types:      []*wlx.InterfaceDesc{&TextInputV3Interface, &core.SeatInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID, wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: 0,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "get_text_input", Signature: "no", Types: []*wlx.InterfaceDesc{&TextInputV3Interface, &core.SeatInterface}},
 	}
 }
 
@@ -258,62 +114,62 @@ type TextInputV3 struct {
 func TextInputV3FromObject(o wlx.Object) TextInputV3 { return TextInputV3{Object: o} }
 
 func (p TextInputV3) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p TextInputV3) Enable() error {
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalFlags(0), nil)
+	_, err := p.Marshal(1, nil, 0, nil)
 	return err
 }
 
 func (p TextInputV3) Disable() error {
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalFlags(0), nil)
+	_, err := p.Marshal(2, nil, 0, nil)
 	return err
 }
 
 func (p TextInputV3) SetSurroundingText(text string, cursor int32, anchor int32) error {
 	args := [3]wlx.Arg{wlx.StringArg(text), wlx.IntArg(cursor), wlx.IntArg(anchor)}
-	_, err := p.Marshal(3, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(3, nil, 0, args[:])
 	return err
 }
 
 func (p TextInputV3) SetTextChangeCause(cause uint32) error {
 	args := [1]wlx.Arg{wlx.UintArg(cause)}
-	_, err := p.Marshal(4, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(4, nil, 0, args[:])
 	return err
 }
 
 func (p TextInputV3) SetContentType(hint uint32, purpose uint32) error {
 	args := [2]wlx.Arg{wlx.UintArg(hint), wlx.UintArg(purpose)}
-	_, err := p.Marshal(5, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(5, nil, 0, args[:])
 	return err
 }
 
 func (p TextInputV3) SetCursorRectangle(x int32, y int32, width int32, height int32) error {
 	args := [4]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y), wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(6, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(6, nil, 0, args[:])
 	return err
 }
 
 func (p TextInputV3) Commit() error {
-	_, err := p.Marshal(7, nil, 0, wlx.MarshalFlags(0), nil)
+	_, err := p.Marshal(7, nil, 0, nil)
 	return err
 }
 
 func (p TextInputV3) SetAvailableActions(availableActions []byte) error {
 	args := [1]wlx.Arg{wlx.ArrayArg(availableActions)}
-	_, err := p.Marshal(8, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(8, nil, 0, args[:])
 	return err
 }
 
 func (p TextInputV3) ShowInputPanel() error {
-	_, err := p.Marshal(9, nil, 0, wlx.MarshalFlags(0), nil)
+	_, err := p.Marshal(9, nil, 0, nil)
 	return err
 }
 
 func (p TextInputV3) HideInputPanel() error {
-	_, err := p.Marshal(10, nil, 0, wlx.MarshalFlags(0), nil)
+	_, err := p.Marshal(10, nil, 0, nil)
 	return err
 }
 
@@ -368,8 +224,6 @@ func (p TextInputV3) SetListener(l TextInputV3Listener) {
 			if l.PreeditHint != nil {
 				l.PreeditHint(args[0].Uint(), args[1].Uint(), args[2].Uint())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -383,13 +237,13 @@ func TextInputManagerV3FromObject(o wlx.Object) TextInputManagerV3 {
 }
 
 func (p TextInputManagerV3) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p TextInputManagerV3) GetTextInput(seat core.Seat) (TextInputV3, error) {
 	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(seat.Object)}
-	obj, err := p.Marshal(1, &TextInputV3Interface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(1, &TextInputV3Interface, p.Version(), args[:])
 	if err != nil {
 		return TextInputV3{}, err
 	}

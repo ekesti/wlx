@@ -147,1118 +147,212 @@ var FixesInterface = wlx.InterfaceDesc{
 
 func init() {
 	DisplayInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:       "sync",
-			Signature:  "n",
-			Types:      []*wlx.InterfaceDesc{&CallbackInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "get_registry",
-			Signature:  "n",
-			Types:      []*wlx.InterfaceDesc{&RegistryInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      1,
-			NewIDIndex: 0,
-		},
+		{Name: "sync", Signature: "n", Types: []*wlx.InterfaceDesc{&CallbackInterface}},
+		{Name: "get_registry", Signature: "n", Types: []*wlx.InterfaceDesc{&RegistryInterface}},
 	}
 	DisplayInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "error",
-			Signature:  "ous",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgUint, wlx.ArgString},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "delete_id",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "error", Signature: "ous", Types: []*wlx.InterfaceDesc{nil, nil, nil}},
+		{Name: "delete_id", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	RegistryInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "bind",
-			Signature:    "usun",
-			Types:        []*wlx.InterfaceDesc{nil, nil, nil, nil},
-			Args:         []wlx.ArgKind{wlx.ArgUint, wlx.ArgString, wlx.ArgUint, wlx.ArgNewID},
-			Since:        1,
-			NewIDIndex:   3,
-			UntypedNewID: true,
-		},
+		{Name: "bind", Signature: "usun", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil}},
 	}
 	RegistryInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "global",
-			Signature:  "usu",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgString, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "global_remove",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "global", Signature: "usu", Types: []*wlx.InterfaceDesc{nil, nil, nil}},
+		{Name: "global_remove", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	CallbackInterface.Events = []wlx.MsgDesc{
-		{
-			Name:         "done",
-			Signature:    "u",
-			Types:        []*wlx.InterfaceDesc{nil},
-			Args:         []wlx.ArgKind{wlx.ArgUint},
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
+		{Name: "done", Signature: "u", Types: []*wlx.InterfaceDesc{nil}, IsDestructor: true},
 	}
 	CompositorInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:       "create_surface",
-			Signature:  "n",
-			Types:      []*wlx.InterfaceDesc{&SurfaceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "create_region",
-			Signature:  "n",
-			Types:      []*wlx.InterfaceDesc{&RegionInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:         "release",
-			Signature:    "7",
-			Since:        7,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
+		{Name: "create_surface", Signature: "n", Types: []*wlx.InterfaceDesc{&SurfaceInterface}},
+		{Name: "create_region", Signature: "n", Types: []*wlx.InterfaceDesc{&RegionInterface}},
+		{Name: "release", Signature: "7", IsDestructor: true},
 	}
 	ShmPoolInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:       "create_buffer",
-			Signature:  "niiiiu",
-			Types:      []*wlx.InterfaceDesc{&BufferInterface, nil, nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgNewID, wlx.ArgInt, wlx.ArgInt, wlx.ArgInt, wlx.ArgInt, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "resize",
-			Signature:  "i",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "create_buffer", Signature: "niiiiu", Types: []*wlx.InterfaceDesc{&BufferInterface, nil, nil, nil, nil, nil}},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "resize", Signature: "i", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	ShmInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:       "create_pool",
-			Signature:  "nhi",
-			Types:      []*wlx.InterfaceDesc{&ShmPoolInterface, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgNewID, wlx.ArgFD, wlx.ArgInt},
-			Since:      1,
-			FDCount:    1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:         "release",
-			Signature:    "2",
-			Since:        2,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
+		{Name: "create_pool", Signature: "nhi", Types: []*wlx.InterfaceDesc{&ShmPoolInterface, nil, nil}},
+		{Name: "release", Signature: "2", IsDestructor: true},
 	}
 	ShmInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "format",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "format", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	BufferInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
 	}
 	BufferInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "release",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "release", Signature: ""},
 	}
 	DataOfferInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:       "accept",
-			Signature:  "u?s",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgString},
-			Nullable:   []bool{false, true},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "receive",
-			Signature:  "sh",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgString, wlx.ArgFD},
-			Since:      1,
-			FDCount:    1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "finish",
-			Signature:  "3",
-			Since:      3,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_actions",
-			Signature:  "3uu",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgUint},
-			Since:      3,
-			NewIDIndex: -1,
-		},
+		{Name: "accept", Signature: "u?s", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "receive", Signature: "sh", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "finish", Signature: "3"},
+		{Name: "set_actions", Signature: "3uu", Types: []*wlx.InterfaceDesc{nil, nil}},
 	}
 	DataOfferInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "offer",
-			Signature:  "s",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgString},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "source_actions",
-			Signature:  "3u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      3,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "action",
-			Signature:  "3u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      3,
-			NewIDIndex: -1,
-		},
+		{Name: "offer", Signature: "s", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "source_actions", Signature: "3u", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "action", Signature: "3u", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	DataSourceInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:       "offer",
-			Signature:  "s",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgString},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "set_actions",
-			Signature:  "3u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      3,
-			NewIDIndex: -1,
-		},
+		{Name: "offer", Signature: "s", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "set_actions", Signature: "3u", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	DataSourceInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "target",
-			Signature:  "?s",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgString},
-			Nullable:   []bool{true},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "send",
-			Signature:  "sh",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgString, wlx.ArgFD},
-			Since:      1,
-			FDCount:    1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "cancelled",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "dnd_drop_performed",
-			Signature:  "3",
-			Since:      3,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "dnd_finished",
-			Signature:  "3",
-			Since:      3,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "action",
-			Signature:  "3u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      3,
-			NewIDIndex: -1,
-		},
+		{Name: "target", Signature: "?s", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "send", Signature: "sh", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "cancelled", Signature: ""},
+		{Name: "dnd_drop_performed", Signature: "3"},
+		{Name: "dnd_finished", Signature: "3"},
+		{Name: "action", Signature: "3u", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	DataDeviceInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:       "start_drag",
-			Signature:  "?oo?ou",
-			Types:      []*wlx.InterfaceDesc{&DataSourceInterface, &SurfaceInterface, &SurfaceInterface, nil},
-			Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgObject, wlx.ArgObject, wlx.ArgUint},
-			Nullable:   []bool{true, false, true, false},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_selection",
-			Signature:  "?ou",
-			Types:      []*wlx.InterfaceDesc{&DataSourceInterface, nil},
-			Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgUint},
-			Nullable:   []bool{true, false},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:         "release",
-			Signature:    "2",
-			Since:        2,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
+		{Name: "start_drag", Signature: "?oo?ou", Types: []*wlx.InterfaceDesc{&DataSourceInterface, &SurfaceInterface, &SurfaceInterface, nil}},
+		{Name: "set_selection", Signature: "?ou", Types: []*wlx.InterfaceDesc{&DataSourceInterface, nil}},
+		{Name: "release", Signature: "2", IsDestructor: true},
 	}
 	DataDeviceInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "data_offer",
-			Signature:  "n",
-			Types:      []*wlx.InterfaceDesc{&DataOfferInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "enter",
-			Signature:  "uoff?o",
-			Types:      []*wlx.InterfaceDesc{nil, &SurfaceInterface, nil, nil, &DataOfferInterface},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgObject, wlx.ArgFixed, wlx.ArgFixed, wlx.ArgObject},
-			Nullable:   []bool{false, false, false, false, true},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "leave",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "motion",
-			Signature:  "uff",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgFixed, wlx.ArgFixed},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "drop",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "selection",
-			Signature:  "?o",
-			Types:      []*wlx.InterfaceDesc{&DataOfferInterface},
-			Args:       []wlx.ArgKind{wlx.ArgObject},
-			Nullable:   []bool{true},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "data_offer", Signature: "n", Types: []*wlx.InterfaceDesc{&DataOfferInterface}},
+		{Name: "enter", Signature: "uoff?o", Types: []*wlx.InterfaceDesc{nil, &SurfaceInterface, nil, nil, &DataOfferInterface}},
+		{Name: "leave", Signature: ""},
+		{Name: "motion", Signature: "uff", Types: []*wlx.InterfaceDesc{nil, nil, nil}},
+		{Name: "drop", Signature: ""},
+		{Name: "selection", Signature: "?o", Types: []*wlx.InterfaceDesc{&DataOfferInterface}},
 	}
 	DataDeviceManagerInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:       "create_data_source",
-			Signature:  "n",
-			Types:      []*wlx.InterfaceDesc{&DataSourceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "get_data_device",
-			Signature:  "no",
-			Types:      []*wlx.InterfaceDesc{&DataDeviceInterface, &SeatInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID, wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:         "release",
-			Signature:    "4",
-			Since:        4,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
+		{Name: "create_data_source", Signature: "n", Types: []*wlx.InterfaceDesc{&DataSourceInterface}},
+		{Name: "get_data_device", Signature: "no", Types: []*wlx.InterfaceDesc{&DataDeviceInterface, &SeatInterface}},
+		{Name: "release", Signature: "4", IsDestructor: true},
 	}
 	ShellInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:       "get_shell_surface",
-			Signature:  "no",
-			Types:      []*wlx.InterfaceDesc{&ShellSurfaceInterface, &SurfaceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID, wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: 0,
-		},
+		{Name: "get_shell_surface", Signature: "no", Types: []*wlx.InterfaceDesc{&ShellSurfaceInterface, &SurfaceInterface}},
 	}
 	ShellSurfaceInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:       "pong",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "move",
-			Signature:  "ou",
-			Types:      []*wlx.InterfaceDesc{&SeatInterface, nil},
-			Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "resize",
-			Signature:  "ouu",
-			Types:      []*wlx.InterfaceDesc{&SeatInterface, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgUint, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_toplevel",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_transient",
-			Signature:  "oiiu",
-			Types:      []*wlx.InterfaceDesc{&SurfaceInterface, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgInt, wlx.ArgInt, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_fullscreen",
-			Signature:  "uu?o",
-			Types:      []*wlx.InterfaceDesc{nil, nil, &OutputInterface},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgUint, wlx.ArgObject},
-			Nullable:   []bool{false, false, true},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_popup",
-			Signature:  "ouoiiu",
-			Types:      []*wlx.InterfaceDesc{&SeatInterface, nil, &SurfaceInterface, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgUint, wlx.ArgObject, wlx.ArgInt, wlx.ArgInt, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_maximized",
-			Signature:  "?o",
-			Types:      []*wlx.InterfaceDesc{&OutputInterface},
-			Args:       []wlx.ArgKind{wlx.ArgObject},
-			Nullable:   []bool{true},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_title",
-			Signature:  "s",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgString},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_class",
-			Signature:  "s",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgString},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "pong", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "move", Signature: "ou", Types: []*wlx.InterfaceDesc{&SeatInterface, nil}},
+		{Name: "resize", Signature: "ouu", Types: []*wlx.InterfaceDesc{&SeatInterface, nil, nil}},
+		{Name: "set_toplevel", Signature: ""},
+		{Name: "set_transient", Signature: "oiiu", Types: []*wlx.InterfaceDesc{&SurfaceInterface, nil, nil, nil}},
+		{Name: "set_fullscreen", Signature: "uu?o", Types: []*wlx.InterfaceDesc{nil, nil, &OutputInterface}},
+		{Name: "set_popup", Signature: "ouoiiu", Types: []*wlx.InterfaceDesc{&SeatInterface, nil, &SurfaceInterface, nil, nil, nil}},
+		{Name: "set_maximized", Signature: "?o", Types: []*wlx.InterfaceDesc{&OutputInterface}},
+		{Name: "set_title", Signature: "s", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "set_class", Signature: "s", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	ShellSurfaceInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "ping",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "configure",
-			Signature:  "uii",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "popup_done",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "ping", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "configure", Signature: "uii", Types: []*wlx.InterfaceDesc{nil, nil, nil}},
+		{Name: "popup_done", Signature: ""},
 	}
 	SurfaceInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "attach",
-			Signature:  "?oii",
-			Types:      []*wlx.InterfaceDesc{&BufferInterface, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgInt, wlx.ArgInt},
-			Nullable:   []bool{true, false, false},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "damage",
-			Signature:  "iiii",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt, wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "frame",
-			Signature:  "n",
-			Types:      []*wlx.InterfaceDesc{&CallbackInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "set_opaque_region",
-			Signature:  "?o",
-			Types:      []*wlx.InterfaceDesc{&RegionInterface},
-			Args:       []wlx.ArgKind{wlx.ArgObject},
-			Nullable:   []bool{true},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_input_region",
-			Signature:  "?o",
-			Types:      []*wlx.InterfaceDesc{&RegionInterface},
-			Args:       []wlx.ArgKind{wlx.ArgObject},
-			Nullable:   []bool{true},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "commit",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_buffer_transform",
-			Signature:  "2i",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt},
-			Since:      2,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_buffer_scale",
-			Signature:  "3i",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt},
-			Since:      3,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "damage_buffer",
-			Signature:  "4iiii",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt, wlx.ArgInt, wlx.ArgInt},
-			Since:      4,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "offset",
-			Signature:  "5ii",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt},
-			Since:      5,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "get_release",
-			Signature:  "7n",
-			Types:      []*wlx.InterfaceDesc{&CallbackInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      7,
-			NewIDIndex: 0,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "attach", Signature: "?oii", Types: []*wlx.InterfaceDesc{&BufferInterface, nil, nil}},
+		{Name: "damage", Signature: "iiii", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil}},
+		{Name: "frame", Signature: "n", Types: []*wlx.InterfaceDesc{&CallbackInterface}},
+		{Name: "set_opaque_region", Signature: "?o", Types: []*wlx.InterfaceDesc{&RegionInterface}},
+		{Name: "set_input_region", Signature: "?o", Types: []*wlx.InterfaceDesc{&RegionInterface}},
+		{Name: "commit", Signature: ""},
+		{Name: "set_buffer_transform", Signature: "2i", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "set_buffer_scale", Signature: "3i", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "damage_buffer", Signature: "4iiii", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil}},
+		{Name: "offset", Signature: "5ii", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "get_release", Signature: "7n", Types: []*wlx.InterfaceDesc{&CallbackInterface}},
 	}
 	SurfaceInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "enter",
-			Signature:  "o",
-			Types:      []*wlx.InterfaceDesc{&OutputInterface},
-			Args:       []wlx.ArgKind{wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "leave",
-			Signature:  "o",
-			Types:      []*wlx.InterfaceDesc{&OutputInterface},
-			Args:       []wlx.ArgKind{wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "preferred_buffer_scale",
-			Signature:  "6i",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt},
-			Since:      6,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "preferred_buffer_transform",
-			Signature:  "6u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      6,
-			NewIDIndex: -1,
-		},
+		{Name: "enter", Signature: "o", Types: []*wlx.InterfaceDesc{&OutputInterface}},
+		{Name: "leave", Signature: "o", Types: []*wlx.InterfaceDesc{&OutputInterface}},
+		{Name: "preferred_buffer_scale", Signature: "6i", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "preferred_buffer_transform", Signature: "6u", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	SeatInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:       "get_pointer",
-			Signature:  "n",
-			Types:      []*wlx.InterfaceDesc{&PointerInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "get_keyboard",
-			Signature:  "n",
-			Types:      []*wlx.InterfaceDesc{&KeyboardInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "get_touch",
-			Signature:  "n",
-			Types:      []*wlx.InterfaceDesc{&TouchInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:         "release",
-			Signature:    "5",
-			Since:        5,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
+		{Name: "get_pointer", Signature: "n", Types: []*wlx.InterfaceDesc{&PointerInterface}},
+		{Name: "get_keyboard", Signature: "n", Types: []*wlx.InterfaceDesc{&KeyboardInterface}},
+		{Name: "get_touch", Signature: "n", Types: []*wlx.InterfaceDesc{&TouchInterface}},
+		{Name: "release", Signature: "5", IsDestructor: true},
 	}
 	SeatInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "capabilities",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "name",
-			Signature:  "2s",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgString},
-			Since:      2,
-			NewIDIndex: -1,
-		},
+		{Name: "capabilities", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "name", Signature: "2s", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	PointerInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:       "set_cursor",
-			Signature:  "u?oii",
-			Types:      []*wlx.InterfaceDesc{nil, &SurfaceInterface, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgObject, wlx.ArgInt, wlx.ArgInt},
-			Nullable:   []bool{false, true, false, false},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:         "release",
-			Signature:    "3",
-			Since:        3,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
+		{Name: "set_cursor", Signature: "u?oii", Types: []*wlx.InterfaceDesc{nil, &SurfaceInterface, nil, nil}},
+		{Name: "release", Signature: "3", IsDestructor: true},
 	}
 	PointerInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "enter",
-			Signature:  "uoff",
-			Types:      []*wlx.InterfaceDesc{nil, &SurfaceInterface, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgObject, wlx.ArgFixed, wlx.ArgFixed},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "leave",
-			Signature:  "uo",
-			Types:      []*wlx.InterfaceDesc{nil, &SurfaceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "motion",
-			Signature:  "uff",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgFixed, wlx.ArgFixed},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "button",
-			Signature:  "uuuu",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgUint, wlx.ArgUint, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "axis",
-			Signature:  "uuf",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgUint, wlx.ArgFixed},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "frame",
-			Signature:  "5",
-			Since:      5,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "axis_source",
-			Signature:  "5u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      5,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "axis_stop",
-			Signature:  "5uu",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgUint},
-			Since:      5,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "axis_discrete",
-			Signature:  "5ui",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgInt},
-			Since:      5,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "axis_value120",
-			Signature:  "8ui",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgInt},
-			Since:      8,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "axis_relative_direction",
-			Signature:  "9uu",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgUint},
-			Since:      9,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "warp",
-			Signature:  "11ff",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgFixed, wlx.ArgFixed},
-			Since:      11,
-			NewIDIndex: -1,
-		},
+		{Name: "enter", Signature: "uoff", Types: []*wlx.InterfaceDesc{nil, &SurfaceInterface, nil, nil}},
+		{Name: "leave", Signature: "uo", Types: []*wlx.InterfaceDesc{nil, &SurfaceInterface}},
+		{Name: "motion", Signature: "uff", Types: []*wlx.InterfaceDesc{nil, nil, nil}},
+		{Name: "button", Signature: "uuuu", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil}},
+		{Name: "axis", Signature: "uuf", Types: []*wlx.InterfaceDesc{nil, nil, nil}},
+		{Name: "frame", Signature: "5"},
+		{Name: "axis_source", Signature: "5u", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "axis_stop", Signature: "5uu", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "axis_discrete", Signature: "5ui", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "axis_value120", Signature: "8ui", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "axis_relative_direction", Signature: "9uu", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "warp", Signature: "11ff", Types: []*wlx.InterfaceDesc{nil, nil}},
 	}
 	KeyboardInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "release",
-			Signature:    "3",
-			Since:        3,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
+		{Name: "release", Signature: "3", IsDestructor: true},
 	}
 	KeyboardInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "keymap",
-			Signature:  "uhu",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgFD, wlx.ArgUint},
-			Since:      1,
-			FDCount:    1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "enter",
-			Signature:  "uoa",
-			Types:      []*wlx.InterfaceDesc{nil, &SurfaceInterface, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgObject, wlx.ArgArray},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "leave",
-			Signature:  "uo",
-			Types:      []*wlx.InterfaceDesc{nil, &SurfaceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "key",
-			Signature:  "uuuu",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgUint, wlx.ArgUint, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "modifiers",
-			Signature:  "uuuuu",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgUint, wlx.ArgUint, wlx.ArgUint, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "repeat_info",
-			Signature:  "4ii",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt},
-			Since:      4,
-			NewIDIndex: -1,
-		},
+		{Name: "keymap", Signature: "uhu", Types: []*wlx.InterfaceDesc{nil, nil, nil}},
+		{Name: "enter", Signature: "uoa", Types: []*wlx.InterfaceDesc{nil, &SurfaceInterface, nil}},
+		{Name: "leave", Signature: "uo", Types: []*wlx.InterfaceDesc{nil, &SurfaceInterface}},
+		{Name: "key", Signature: "uuuu", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil}},
+		{Name: "modifiers", Signature: "uuuuu", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil, nil}},
+		{Name: "repeat_info", Signature: "4ii", Types: []*wlx.InterfaceDesc{nil, nil}},
 	}
 	TouchInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "release",
-			Signature:    "3",
-			Since:        3,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
+		{Name: "release", Signature: "3", IsDestructor: true},
 	}
 	TouchInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "down",
-			Signature:  "uuoiff",
-			Types:      []*wlx.InterfaceDesc{nil, nil, &SurfaceInterface, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgUint, wlx.ArgObject, wlx.ArgInt, wlx.ArgFixed, wlx.ArgFixed},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "up",
-			Signature:  "uui",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgUint, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "motion",
-			Signature:  "uiff",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgInt, wlx.ArgFixed, wlx.ArgFixed},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "frame",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "cancel",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "shape",
-			Signature:  "6iff",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgFixed, wlx.ArgFixed},
-			Since:      6,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "orientation",
-			Signature:  "6if",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgFixed},
-			Since:      6,
-			NewIDIndex: -1,
-		},
+		{Name: "down", Signature: "uuoiff", Types: []*wlx.InterfaceDesc{nil, nil, &SurfaceInterface, nil, nil, nil}},
+		{Name: "up", Signature: "uui", Types: []*wlx.InterfaceDesc{nil, nil, nil}},
+		{Name: "motion", Signature: "uiff", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil}},
+		{Name: "frame", Signature: ""},
+		{Name: "cancel", Signature: ""},
+		{Name: "shape", Signature: "6iff", Types: []*wlx.InterfaceDesc{nil, nil, nil}},
+		{Name: "orientation", Signature: "6if", Types: []*wlx.InterfaceDesc{nil, nil}},
 	}
 	OutputInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "release",
-			Signature:    "3",
-			Since:        3,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
+		{Name: "release", Signature: "3", IsDestructor: true},
 	}
 	OutputInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "geometry",
-			Signature:  "iiiiissi",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil, nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt, wlx.ArgInt, wlx.ArgInt, wlx.ArgInt, wlx.ArgString, wlx.ArgString, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "mode",
-			Signature:  "uiii",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgInt, wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "done",
-			Signature:  "2",
-			Since:      2,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "scale",
-			Signature:  "2i",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt},
-			Since:      2,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "name",
-			Signature:  "4s",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgString},
-			Since:      4,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "description",
-			Signature:  "4s",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgString},
-			Since:      4,
-			NewIDIndex: -1,
-		},
+		{Name: "geometry", Signature: "iiiiissi", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil, nil, nil, nil, nil}},
+		{Name: "mode", Signature: "uiii", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil}},
+		{Name: "done", Signature: "2"},
+		{Name: "scale", Signature: "2i", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "name", Signature: "4s", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "description", Signature: "4s", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	RegionInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "add",
-			Signature:  "iiii",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt, wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "subtract",
-			Signature:  "iiii",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt, wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "add", Signature: "iiii", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil}},
+		{Name: "subtract", Signature: "iiii", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil}},
 	}
 	SubcompositorInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "get_subsurface",
-			Signature:  "noo",
-			Types:      []*wlx.InterfaceDesc{&SubsurfaceInterface, &SurfaceInterface, &SurfaceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID, wlx.ArgObject, wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: 0,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "get_subsurface", Signature: "noo", Types: []*wlx.InterfaceDesc{&SubsurfaceInterface, &SurfaceInterface, &SurfaceInterface}},
 	}
 	SubsurfaceInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "set_position",
-			Signature:  "ii",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "place_above",
-			Signature:  "o",
-			Types:      []*wlx.InterfaceDesc{&SurfaceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "place_below",
-			Signature:  "o",
-			Types:      []*wlx.InterfaceDesc{&SurfaceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_sync",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_desync",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "set_position", Signature: "ii", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "place_above", Signature: "o", Types: []*wlx.InterfaceDesc{&SurfaceInterface}},
+		{Name: "place_below", Signature: "o", Types: []*wlx.InterfaceDesc{&SurfaceInterface}},
+		{Name: "set_sync", Signature: ""},
+		{Name: "set_desync", Signature: ""},
 	}
 	FixesInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "destroy_registry",
-			Signature:  "o",
-			Types:      []*wlx.InterfaceDesc{&RegistryInterface},
-			Args:       []wlx.ArgKind{wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "ack_global_remove",
-			Signature:  "2ou",
-			Types:      []*wlx.InterfaceDesc{&RegistryInterface, nil},
-			Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgUint},
-			Since:      2,
-			NewIDIndex: -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "destroy_registry", Signature: "o", Types: []*wlx.InterfaceDesc{&RegistryInterface}},
+		{Name: "ack_global_remove", Signature: "2ou", Types: []*wlx.InterfaceDesc{&RegistryInterface, nil}},
 	}
 }
 
@@ -1277,7 +371,7 @@ func DisplayFromObject(o wlx.Object) Display { return Display{Object: o} }
 
 func (p Display) Sync() (Callback, error) {
 	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(0, &CallbackInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(0, &CallbackInterface, p.Version(), args[:])
 	if err != nil {
 		return Callback{}, err
 	}
@@ -1286,7 +380,7 @@ func (p Display) Sync() (Callback, error) {
 
 func (p Display) GetRegistry() (Registry, error) {
 	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(1, &RegistryInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(1, &RegistryInterface, p.Version(), args[:])
 	if err != nil {
 		return Registry{}, err
 	}
@@ -1309,8 +403,6 @@ func (p Display) SetListener(l DisplayListener) {
 			if l.DeleteId != nil {
 				l.DeleteId(args[0].Uint())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -1323,7 +415,7 @@ func RegistryFromObject(o wlx.Object) Registry { return Registry{Object: o} }
 
 func (p Registry) Bind(name uint32, iface *wlx.InterfaceDesc, version uint32) (wlx.Object, error) {
 	args := [4]wlx.Arg{wlx.UintArg(name), wlx.StringArg(iface.Name), wlx.UintArg(version), wlx.NewIDArg()}
-	return p.Marshal(0, iface, version, wlx.MarshalFlags(0), args[:])
+	return p.Marshal(0, iface, version, args[:])
 }
 
 type RegistryListener struct {
@@ -1342,8 +434,6 @@ func (p Registry) SetListener(l RegistryListener) {
 			if l.GlobalRemove != nil {
 				l.GlobalRemove(args[0].Uint())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -1365,8 +455,6 @@ func (p Callback) SetListener(l CallbackListener) {
 			if l.Done != nil {
 				l.Done(args[0].Uint())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -1379,7 +467,7 @@ func CompositorFromObject(o wlx.Object) Compositor { return Compositor{Object: o
 
 func (p Compositor) CreateSurface() (Surface, error) {
 	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(0, &SurfaceInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(0, &SurfaceInterface, p.Version(), args[:])
 	if err != nil {
 		return Surface{}, err
 	}
@@ -1388,7 +476,7 @@ func (p Compositor) CreateSurface() (Surface, error) {
 
 func (p Compositor) CreateRegion() (Region, error) {
 	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(1, &RegionInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(1, &RegionInterface, p.Version(), args[:])
 	if err != nil {
 		return Region{}, err
 	}
@@ -1396,7 +484,7 @@ func (p Compositor) CreateRegion() (Region, error) {
 }
 
 func (p Compositor) Release() error {
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(2, nil, 0, nil)
 	return err
 }
 
@@ -1413,7 +501,7 @@ func ShmPoolFromObject(o wlx.Object) ShmPool { return ShmPool{Object: o} }
 
 func (p ShmPool) CreateBuffer(offset int32, width int32, height int32, stride int32, format uint32) (Buffer, error) {
 	args := [6]wlx.Arg{wlx.NewIDArg(), wlx.IntArg(offset), wlx.IntArg(width), wlx.IntArg(height), wlx.IntArg(stride), wlx.UintArg(format)}
-	obj, err := p.Marshal(0, &BufferInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(0, &BufferInterface, p.Version(), args[:])
 	if err != nil {
 		return Buffer{}, err
 	}
@@ -1421,13 +509,13 @@ func (p ShmPool) CreateBuffer(offset int32, width int32, height int32, stride in
 }
 
 func (p ShmPool) Destroy() error {
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(1, nil, 0, nil)
 	return err
 }
 
 func (p ShmPool) Resize(size int32) error {
 	args := [1]wlx.Arg{wlx.IntArg(size)}
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(2, nil, 0, args[:])
 	return err
 }
 
@@ -1596,7 +684,7 @@ func ShmFromObject(o wlx.Object) Shm { return Shm{Object: o} }
 
 func (p Shm) CreatePool(fd int, size int32) (ShmPool, error) {
 	args := [3]wlx.Arg{wlx.NewIDArg(), wlx.FDArg(fd), wlx.IntArg(size)}
-	obj, err := p.Marshal(0, &ShmPoolInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(0, &ShmPoolInterface, p.Version(), args[:])
 	if err != nil {
 		return ShmPool{}, err
 	}
@@ -1604,7 +692,7 @@ func (p Shm) CreatePool(fd int, size int32) (ShmPool, error) {
 }
 
 func (p Shm) Release() error {
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(1, nil, 0, nil)
 	return err
 }
 
@@ -1619,8 +707,6 @@ func (p Shm) SetListener(l ShmListener) {
 			if l.Format != nil {
 				l.Format(args[0].Uint())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -1632,7 +718,7 @@ type Buffer struct {
 func BufferFromObject(o wlx.Object) Buffer { return Buffer{Object: o} }
 
 func (p Buffer) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
@@ -1647,8 +733,6 @@ func (p Buffer) SetListener(l BufferListener) {
 			if l.Release != nil {
 				l.Release()
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -1668,29 +752,29 @@ func DataOfferFromObject(o wlx.Object) DataOffer { return DataOffer{Object: o} }
 
 func (p DataOffer) Accept(serial uint32, mimeType *string) error {
 	args := [2]wlx.Arg{wlx.UintArg(serial), wlx.OptStringArg(mimeType)}
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(0, nil, 0, args[:])
 	return err
 }
 
 func (p DataOffer) Receive(mimeType string, fd int) error {
 	args := [2]wlx.Arg{wlx.StringArg(mimeType), wlx.FDArg(fd)}
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(1, nil, 0, args[:])
 	return err
 }
 
 func (p DataOffer) Destroy() error {
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(2, nil, 0, nil)
 	return err
 }
 
 func (p DataOffer) Finish() error {
-	_, err := p.Marshal(3, nil, 0, wlx.MarshalFlags(0), nil)
+	_, err := p.Marshal(3, nil, 0, nil)
 	return err
 }
 
 func (p DataOffer) SetActions(dndActions uint32, preferredAction uint32) error {
 	args := [2]wlx.Arg{wlx.UintArg(dndActions), wlx.UintArg(preferredAction)}
-	_, err := p.Marshal(4, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(4, nil, 0, args[:])
 	return err
 }
 
@@ -1715,8 +799,6 @@ func (p DataOffer) SetListener(l DataOfferListener) {
 			if l.Action != nil {
 				l.Action(args[0].Uint())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -1734,18 +816,18 @@ func DataSourceFromObject(o wlx.Object) DataSource { return DataSource{Object: o
 
 func (p DataSource) Offer(mimeType string) error {
 	args := [1]wlx.Arg{wlx.StringArg(mimeType)}
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(0, nil, 0, args[:])
 	return err
 }
 
 func (p DataSource) Destroy() error {
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(1, nil, 0, nil)
 	return err
 }
 
 func (p DataSource) SetActions(dndActions uint32) error {
 	args := [1]wlx.Arg{wlx.UintArg(dndActions)}
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(2, nil, 0, args[:])
 	return err
 }
 
@@ -1769,7 +851,7 @@ func (p DataSource) SetListener(l DataSourceListener) {
 			if l.Send != nil {
 				l.Send(args[0].String(), args[1].FD())
 			} else {
-				wlx.CloseArgFDs(args)
+				wlx.CloseFD(args[1].FD())
 			}
 		case 2:
 			if l.Cancelled != nil {
@@ -1787,8 +869,6 @@ func (p DataSource) SetListener(l DataSourceListener) {
 			if l.Action != nil {
 				l.Action(args[0].Uint())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -1806,18 +886,18 @@ func DataDeviceFromObject(o wlx.Object) DataDevice { return DataDevice{Object: o
 
 func (p DataDevice) StartDrag(source DataSource, origin Surface, icon Surface, serial uint32) error {
 	args := [4]wlx.Arg{wlx.ObjectArg(source.Object), wlx.ObjectArg(origin.Object), wlx.ObjectArg(icon.Object), wlx.UintArg(serial)}
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(0, nil, 0, args[:])
 	return err
 }
 
 func (p DataDevice) SetSelection(source DataSource, serial uint32) error {
 	args := [2]wlx.Arg{wlx.ObjectArg(source.Object), wlx.UintArg(serial)}
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(1, nil, 0, args[:])
 	return err
 }
 
 func (p DataDevice) Release() error {
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(2, nil, 0, nil)
 	return err
 }
 
@@ -1857,8 +937,6 @@ func (p DataDevice) SetListener(l DataDeviceListener) {
 			if l.Selection != nil {
 				l.Selection(DataOffer{Object: args[0].Obj})
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -1878,7 +956,7 @@ func DataDeviceManagerFromObject(o wlx.Object) DataDeviceManager { return DataDe
 
 func (p DataDeviceManager) CreateDataSource() (DataSource, error) {
 	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(0, &DataSourceInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(0, &DataSourceInterface, p.Version(), args[:])
 	if err != nil {
 		return DataSource{}, err
 	}
@@ -1887,7 +965,7 @@ func (p DataDeviceManager) CreateDataSource() (DataSource, error) {
 
 func (p DataDeviceManager) GetDataDevice(seat Seat) (DataDevice, error) {
 	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(seat.Object)}
-	obj, err := p.Marshal(1, &DataDeviceInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(1, &DataDeviceInterface, p.Version(), args[:])
 	if err != nil {
 		return DataDevice{}, err
 	}
@@ -1895,7 +973,7 @@ func (p DataDeviceManager) GetDataDevice(seat Seat) (DataDevice, error) {
 }
 
 func (p DataDeviceManager) Release() error {
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(2, nil, 0, nil)
 	return err
 }
 
@@ -1911,7 +989,7 @@ func ShellFromObject(o wlx.Object) Shell { return Shell{Object: o} }
 
 func (p Shell) GetShellSurface(surface Surface) (ShellSurface, error) {
 	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(surface.Object)}
-	obj, err := p.Marshal(0, &ShellSurfaceInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(0, &ShellSurfaceInterface, p.Version(), args[:])
 	if err != nil {
 		return ShellSurface{}, err
 	}
@@ -1949,60 +1027,60 @@ func ShellSurfaceFromObject(o wlx.Object) ShellSurface { return ShellSurface{Obj
 
 func (p ShellSurface) Pong(serial uint32) error {
 	args := [1]wlx.Arg{wlx.UintArg(serial)}
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(0, nil, 0, args[:])
 	return err
 }
 
 func (p ShellSurface) Move(seat Seat, serial uint32) error {
 	args := [2]wlx.Arg{wlx.ObjectArg(seat.Object), wlx.UintArg(serial)}
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(1, nil, 0, args[:])
 	return err
 }
 
 func (p ShellSurface) Resize(seat Seat, serial uint32, edges uint32) error {
 	args := [3]wlx.Arg{wlx.ObjectArg(seat.Object), wlx.UintArg(serial), wlx.UintArg(edges)}
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(2, nil, 0, args[:])
 	return err
 }
 
 func (p ShellSurface) SetToplevel() error {
-	_, err := p.Marshal(3, nil, 0, wlx.MarshalFlags(0), nil)
+	_, err := p.Marshal(3, nil, 0, nil)
 	return err
 }
 
 func (p ShellSurface) SetTransient(parent Surface, x int32, y int32, flags uint32) error {
 	args := [4]wlx.Arg{wlx.ObjectArg(parent.Object), wlx.IntArg(x), wlx.IntArg(y), wlx.UintArg(flags)}
-	_, err := p.Marshal(4, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(4, nil, 0, args[:])
 	return err
 }
 
 func (p ShellSurface) SetFullscreen(method uint32, framerate uint32, output Output) error {
 	args := [3]wlx.Arg{wlx.UintArg(method), wlx.UintArg(framerate), wlx.ObjectArg(output.Object)}
-	_, err := p.Marshal(5, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(5, nil, 0, args[:])
 	return err
 }
 
 func (p ShellSurface) SetPopup(seat Seat, serial uint32, parent Surface, x int32, y int32, flags uint32) error {
 	args := [6]wlx.Arg{wlx.ObjectArg(seat.Object), wlx.UintArg(serial), wlx.ObjectArg(parent.Object), wlx.IntArg(x), wlx.IntArg(y), wlx.UintArg(flags)}
-	_, err := p.Marshal(6, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(6, nil, 0, args[:])
 	return err
 }
 
 func (p ShellSurface) SetMaximized(output Output) error {
 	args := [1]wlx.Arg{wlx.ObjectArg(output.Object)}
-	_, err := p.Marshal(7, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(7, nil, 0, args[:])
 	return err
 }
 
 func (p ShellSurface) SetTitle(title string) error {
 	args := [1]wlx.Arg{wlx.StringArg(title)}
-	_, err := p.Marshal(8, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(8, nil, 0, args[:])
 	return err
 }
 
 func (p ShellSurface) SetClass(class string) error {
 	args := [1]wlx.Arg{wlx.StringArg(class)}
-	_, err := p.Marshal(9, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(9, nil, 0, args[:])
 	return err
 }
 
@@ -2027,8 +1105,6 @@ func (p ShellSurface) SetListener(l ShellSurfaceListener) {
 			if l.PopupDone != nil {
 				l.PopupDone()
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -2049,25 +1125,25 @@ type Surface struct {
 func SurfaceFromObject(o wlx.Object) Surface { return Surface{Object: o} }
 
 func (p Surface) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p Surface) Attach(buffer Buffer, x int32, y int32) error {
 	args := [3]wlx.Arg{wlx.ObjectArg(buffer.Object), wlx.IntArg(x), wlx.IntArg(y)}
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(1, nil, 0, args[:])
 	return err
 }
 
 func (p Surface) Damage(x int32, y int32, width int32, height int32) error {
 	args := [4]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y), wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(2, nil, 0, args[:])
 	return err
 }
 
 func (p Surface) Frame() (Callback, error) {
 	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(3, &CallbackInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(3, &CallbackInterface, p.Version(), args[:])
 	if err != nil {
 		return Callback{}, err
 	}
@@ -2076,48 +1152,48 @@ func (p Surface) Frame() (Callback, error) {
 
 func (p Surface) SetOpaqueRegion(region Region) error {
 	args := [1]wlx.Arg{wlx.ObjectArg(region.Object)}
-	_, err := p.Marshal(4, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(4, nil, 0, args[:])
 	return err
 }
 
 func (p Surface) SetInputRegion(region Region) error {
 	args := [1]wlx.Arg{wlx.ObjectArg(region.Object)}
-	_, err := p.Marshal(5, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(5, nil, 0, args[:])
 	return err
 }
 
 func (p Surface) Commit() error {
-	_, err := p.Marshal(6, nil, 0, wlx.MarshalFlags(0), nil)
+	_, err := p.Marshal(6, nil, 0, nil)
 	return err
 }
 
 func (p Surface) SetBufferTransform(transform int32) error {
 	args := [1]wlx.Arg{wlx.IntArg(transform)}
-	_, err := p.Marshal(7, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(7, nil, 0, args[:])
 	return err
 }
 
 func (p Surface) SetBufferScale(scale int32) error {
 	args := [1]wlx.Arg{wlx.IntArg(scale)}
-	_, err := p.Marshal(8, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(8, nil, 0, args[:])
 	return err
 }
 
 func (p Surface) DamageBuffer(x int32, y int32, width int32, height int32) error {
 	args := [4]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y), wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(9, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(9, nil, 0, args[:])
 	return err
 }
 
 func (p Surface) Offset(x int32, y int32) error {
 	args := [2]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y)}
-	_, err := p.Marshal(10, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(10, nil, 0, args[:])
 	return err
 }
 
 func (p Surface) GetRelease() (Callback, error) {
 	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(11, &CallbackInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(11, &CallbackInterface, p.Version(), args[:])
 	if err != nil {
 		return Callback{}, err
 	}
@@ -2150,8 +1226,6 @@ func (p Surface) SetListener(l SurfaceListener) {
 			if l.PreferredBufferTransform != nil {
 				l.PreferredBufferTransform(args[0].Uint())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -2174,7 +1248,7 @@ func SeatFromObject(o wlx.Object) Seat { return Seat{Object: o} }
 
 func (p Seat) GetPointer() (Pointer, error) {
 	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(0, &PointerInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(0, &PointerInterface, p.Version(), args[:])
 	if err != nil {
 		return Pointer{}, err
 	}
@@ -2183,7 +1257,7 @@ func (p Seat) GetPointer() (Pointer, error) {
 
 func (p Seat) GetKeyboard() (Keyboard, error) {
 	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(1, &KeyboardInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(1, &KeyboardInterface, p.Version(), args[:])
 	if err != nil {
 		return Keyboard{}, err
 	}
@@ -2192,7 +1266,7 @@ func (p Seat) GetKeyboard() (Keyboard, error) {
 
 func (p Seat) GetTouch() (Touch, error) {
 	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(2, &TouchInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(2, &TouchInterface, p.Version(), args[:])
 	if err != nil {
 		return Touch{}, err
 	}
@@ -2200,7 +1274,7 @@ func (p Seat) GetTouch() (Touch, error) {
 }
 
 func (p Seat) Release() error {
-	_, err := p.Marshal(3, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(3, nil, 0, nil)
 	return err
 }
 
@@ -2220,8 +1294,6 @@ func (p Seat) SetListener(l SeatListener) {
 			if l.Name != nil {
 				l.Name(args[0].String())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -2260,12 +1332,12 @@ func PointerFromObject(o wlx.Object) Pointer { return Pointer{Object: o} }
 
 func (p Pointer) SetCursor(serial uint32, surface Surface, hotspotX int32, hotspotY int32) error {
 	args := [4]wlx.Arg{wlx.UintArg(serial), wlx.ObjectArg(surface.Object), wlx.IntArg(hotspotX), wlx.IntArg(hotspotY)}
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(0, nil, 0, args[:])
 	return err
 }
 
 func (p Pointer) Release() error {
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(1, nil, 0, nil)
 	return err
 }
 
@@ -2335,8 +1407,6 @@ func (p Pointer) SetListener(l PointerListener) {
 			if l.Warp != nil {
 				l.Warp(args[0].Fixed(), args[1].Fixed())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -2359,7 +1429,7 @@ type Keyboard struct {
 func KeyboardFromObject(o wlx.Object) Keyboard { return Keyboard{Object: o} }
 
 func (p Keyboard) Release() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
@@ -2379,7 +1449,7 @@ func (p Keyboard) SetListener(l KeyboardListener) {
 			if l.Keymap != nil {
 				l.Keymap(args[0].Uint(), args[1].FD(), args[2].Uint())
 			} else {
-				wlx.CloseArgFDs(args)
+				wlx.CloseFD(args[1].FD())
 			}
 		case 1:
 			if l.Enter != nil {
@@ -2401,8 +1471,6 @@ func (p Keyboard) SetListener(l KeyboardListener) {
 			if l.RepeatInfo != nil {
 				l.RepeatInfo(args[0].Int(), args[1].Int())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -2414,7 +1482,7 @@ type Touch struct {
 func TouchFromObject(o wlx.Object) Touch { return Touch{Object: o} }
 
 func (p Touch) Release() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
@@ -2459,8 +1527,6 @@ func (p Touch) SetListener(l TouchListener) {
 			if l.Orientation != nil {
 				l.Orientation(args[0].Int(), args[1].Fixed())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -2497,7 +1563,7 @@ type Output struct {
 func OutputFromObject(o wlx.Object) Output { return Output{Object: o} }
 
 func (p Output) Release() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
@@ -2537,8 +1603,6 @@ func (p Output) SetListener(l OutputListener) {
 			if l.Description != nil {
 				l.Description(args[0].String())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -2550,19 +1614,19 @@ type Region struct {
 func RegionFromObject(o wlx.Object) Region { return Region{Object: o} }
 
 func (p Region) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p Region) Add(x int32, y int32, width int32, height int32) error {
 	args := [4]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y), wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(1, nil, 0, args[:])
 	return err
 }
 
 func (p Region) Subtract(x int32, y int32, width int32, height int32) error {
 	args := [4]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y), wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(2, nil, 0, args[:])
 	return err
 }
 
@@ -2578,13 +1642,13 @@ type Subcompositor struct {
 func SubcompositorFromObject(o wlx.Object) Subcompositor { return Subcompositor{Object: o} }
 
 func (p Subcompositor) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p Subcompositor) GetSubsurface(surface Surface, parent Surface) (Subsurface, error) {
 	args := [3]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(surface.Object), wlx.ObjectArg(parent.Object)}
-	obj, err := p.Marshal(1, &SubsurfaceInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(1, &SubsurfaceInterface, p.Version(), args[:])
 	if err != nil {
 		return Subsurface{}, err
 	}
@@ -2602,35 +1666,35 @@ type Subsurface struct {
 func SubsurfaceFromObject(o wlx.Object) Subsurface { return Subsurface{Object: o} }
 
 func (p Subsurface) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p Subsurface) SetPosition(x int32, y int32) error {
 	args := [2]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y)}
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(1, nil, 0, args[:])
 	return err
 }
 
 func (p Subsurface) PlaceAbove(sibling Surface) error {
 	args := [1]wlx.Arg{wlx.ObjectArg(sibling.Object)}
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(2, nil, 0, args[:])
 	return err
 }
 
 func (p Subsurface) PlaceBelow(sibling Surface) error {
 	args := [1]wlx.Arg{wlx.ObjectArg(sibling.Object)}
-	_, err := p.Marshal(3, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(3, nil, 0, args[:])
 	return err
 }
 
 func (p Subsurface) SetSync() error {
-	_, err := p.Marshal(4, nil, 0, wlx.MarshalFlags(0), nil)
+	_, err := p.Marshal(4, nil, 0, nil)
 	return err
 }
 
 func (p Subsurface) SetDesync() error {
-	_, err := p.Marshal(5, nil, 0, wlx.MarshalFlags(0), nil)
+	_, err := p.Marshal(5, nil, 0, nil)
 	return err
 }
 
@@ -2645,18 +1709,18 @@ type Fixes struct {
 func FixesFromObject(o wlx.Object) Fixes { return Fixes{Object: o} }
 
 func (p Fixes) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p Fixes) DestroyRegistry(registry Registry) error {
 	args := [1]wlx.Arg{wlx.ObjectArg(registry.Object)}
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(1, nil, 0, args[:])
 	return err
 }
 
 func (p Fixes) AckGlobalRemove(registry Registry, name uint32) error {
 	args := [2]wlx.Arg{wlx.ObjectArg(registry.Object), wlx.UintArg(name)}
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(2, nil, 0, args[:])
 	return err
 }

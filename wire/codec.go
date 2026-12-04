@@ -22,10 +22,6 @@ func pad4(n int) int {
 // encodeRequestLocked appends a wire-encoded Wayland request to c.outBytes and
 // any dup'd file descriptors to c.outFDs. Caller must hold c.mu.
 func (c *Conn) encodeRequestLocked(objID uint32, opcode uint16, msg *wlx.MsgDesc, newID uint32, args []wlx.Arg) error {
-	if len(args) != len(msg.Args) {
-		return fmt.Errorf("wlx/wire: %s expects %d args, got %d", msg.Name, len(msg.Args), len(args))
-	}
-
 	startOff := len(c.outBytes)
 	startFDs := len(c.outFDs)
 
@@ -41,25 +37,35 @@ func (c *Conn) encodeRequestLocked(objID uint32, opcode uint16, msg *wlx.MsgDesc
 	// Reserve 8-byte header: [object_id: u32][size<<16 | opcode: u32].
 	c.outBytes = append(c.outBytes, 0, 0, 0, 0, 0, 0, 0, 0)
 
-	for i, kind := range msg.Args {
+	sig := wlx.SkipSigSince(msg.Signature)
+	i := 0
+	for {
+		typ, nullable, rest, ok := wlx.NextSigArg(sig)
+		if !ok {
+			break
+		}
+		sig = rest
+		if i >= len(args) {
+			return rollback(fmt.Errorf("wlx/wire: %s missing arg %d", msg.Name, i))
+		}
 		a := args[i]
-		switch kind {
-		case wlx.ArgInt, wlx.ArgUint, wlx.ArgFixed:
+		switch typ {
+		case 'i', 'u', 'f':
 			c.outBytes = binary.LittleEndian.AppendUint32(c.outBytes, uint32(a.U64))
 
-		case wlx.ArgObject:
+		case 'o':
 			id := a.Obj.ID()
-			if id == 0 && (len(msg.Nullable) <= i || !msg.Nullable[i]) {
+			if id == 0 && !nullable {
 				return rollback(fmt.Errorf("wlx/wire: %s arg %d: null object for non-nullable argument", msg.Name, i))
 			}
 			c.outBytes = binary.LittleEndian.AppendUint32(c.outBytes, id)
 
-		case wlx.ArgNewID:
+		case 'n':
 			c.outBytes = binary.LittleEndian.AppendUint32(c.outBytes, newID)
 
-		case wlx.ArgString:
+		case 's':
 			if !a.HasStr {
-				if len(msg.Nullable) <= i || !msg.Nullable[i] {
+				if !nullable {
 					return rollback(fmt.Errorf("wlx/wire: %s arg %d: null string for non-nullable argument", msg.Name, i))
 				}
 				c.outBytes = binary.LittleEndian.AppendUint32(c.outBytes, 0)
@@ -73,7 +79,7 @@ func (c *Conn) encodeRequestLocked(objID uint32, opcode uint16, msg *wlx.MsgDesc
 				}
 			}
 
-		case wlx.ArgArray:
+		case 'a':
 			n := len(a.Bytes)
 			c.outBytes = binary.LittleEndian.AppendUint32(c.outBytes, uint32(n))
 			c.outBytes = append(c.outBytes, a.Bytes...)
@@ -81,7 +87,7 @@ func (c *Conn) encodeRequestLocked(objID uint32, opcode uint16, msg *wlx.MsgDesc
 				c.outBytes = append(c.outBytes, 0)
 			}
 
-		case wlx.ArgFD:
+		case 'h':
 			fd := a.FD()
 			if fd < 0 {
 				return rollback(fmt.Errorf("wlx/wire: %s arg %d: invalid fd %d", msg.Name, i, fd))
@@ -93,8 +99,12 @@ func (c *Conn) encodeRequestLocked(objID uint32, opcode uint16, msg *wlx.MsgDesc
 			c.outFDs = append(c.outFDs, dupFD)
 
 		default:
-			return rollback(fmt.Errorf("wlx/wire: unknown arg kind %d", kind))
+			return rollback(fmt.Errorf("wlx/wire: unknown signature char %q in %s", typ, msg.Name))
 		}
+		i++
+	}
+	if i != len(args) {
+		return rollback(fmt.Errorf("wlx/wire: %s expects %d args, got %d", msg.Name, i, len(args)))
 	}
 
 	msgLen := len(c.outBytes) - startOff
@@ -110,62 +120,60 @@ func (c *Conn) encodeRequestLocked(objID uint32, opcode uint16, msg *wlx.MsgDesc
 // Caller must hold c.mu. On error, any FDs already popped from c.inFDs are closed.
 func (c *Conn) decodeEventArgsLocked(parentVersion uint32, msg *wlx.MsgDesc, payload []byte, dst []wlx.Arg) (int, error) {
 	off := 0
-	var poppedFDs [8]int
-	nPopped := 0
+	sig := wlx.SkipSigSince(msg.Signature)
+	i := 0
 
 	fail := func(err error) (int, error) {
-		for i := 0; i < nPopped; i++ {
-			_ = unix.Close(poppedFDs[i])
-		}
+		wlx.CloseEventFDs(msg.Signature, dst[:i])
 		return 0, err
 	}
 
-	for i, kind := range msg.Args {
-		switch kind {
-		case wlx.ArgInt:
+	for {
+		typ, _, rest, ok := wlx.NextSigArg(sig)
+		if !ok {
+			break
+		}
+		sig = rest
+		switch typ {
+		case 'i':
 			if off+4 > len(payload) {
 				return fail(fmt.Errorf("wlx/wire: %s truncated int arg %d", msg.Name, i))
 			}
-			v := int32(binary.LittleEndian.Uint32(payload[off : off+4]))
+			dst[i] = wlx.IntArg(int32(binary.LittleEndian.Uint32(payload[off : off+4])))
 			off += 4
-			dst[i] = wlx.IntArg(v)
 
-		case wlx.ArgUint:
+		case 'u':
 			if off+4 > len(payload) {
 				return fail(fmt.Errorf("wlx/wire: %s truncated uint arg %d", msg.Name, i))
 			}
-			v := binary.LittleEndian.Uint32(payload[off : off+4])
+			dst[i] = wlx.UintArg(binary.LittleEndian.Uint32(payload[off : off+4]))
 			off += 4
-			dst[i] = wlx.UintArg(v)
 
-		case wlx.ArgFixed:
+		case 'f':
 			if off+4 > len(payload) {
 				return fail(fmt.Errorf("wlx/wire: %s truncated fixed arg %d", msg.Name, i))
 			}
-			v := wlx.Fixed(int32(binary.LittleEndian.Uint32(payload[off : off+4])))
+			dst[i] = wlx.FixedArg(wlx.Fixed(int32(binary.LittleEndian.Uint32(payload[off : off+4]))))
 			off += 4
-			dst[i] = wlx.FixedArg(v)
 
-		case wlx.ArgString:
+		case 's':
 			if off+4 > len(payload) {
 				return fail(fmt.Errorf("wlx/wire: %s truncated string len arg %d", msg.Name, i))
 			}
 			n := int(binary.LittleEndian.Uint32(payload[off : off+4]))
 			off += 4
 			if n == 0 {
-				dst[i] = wlx.Arg{Kind: wlx.ArgString, HasStr: false}
+				dst[i] = wlx.Arg{}
 			} else {
 				padded := pad4(n)
 				if off+padded > len(payload) {
 					return fail(fmt.Errorf("wlx/wire: %s truncated string body arg %d (len=%d)", msg.Name, i, n))
 				}
-				// Strip trailing NUL byte.
-				s := string(payload[off : off+n-1])
+				dst[i] = wlx.StringArg(string(payload[off : off+n-1]))
 				off += padded
-				dst[i] = wlx.StringArg(s)
 			}
 
-		case wlx.ArgArray:
+		case 'a':
 			if off+4 > len(payload) {
 				return fail(fmt.Errorf("wlx/wire: %s truncated array len arg %d", msg.Name, i))
 			}
@@ -183,7 +191,7 @@ func (c *Conn) decodeEventArgsLocked(parentVersion uint32, msg *wlx.MsgDesc, pay
 			off += padded
 			dst[i] = wlx.ArrayArg(b)
 
-		case wlx.ArgObject:
+		case 'o':
 			if off+4 > len(payload) {
 				return fail(fmt.Errorf("wlx/wire: %s truncated object arg %d", msg.Name, i))
 			}
@@ -203,38 +211,40 @@ func (c *Conn) decodeEventArgsLocked(parentVersion uint32, msg *wlx.MsgDesc, pay
 				dst[i] = wlx.ObjectArg(wlx.NewObject(c, targetIface, refID, targetVer, 0))
 			}
 
-		case wlx.ArgNewID:
+		case 'n':
 			if off+4 > len(payload) {
 				return fail(fmt.Errorf("wlx/wire: %s truncated new_id arg %d", msg.Name, i))
 			}
 			newID := binary.LittleEndian.Uint32(payload[off : off+4])
 			off += 4
+			if newID < minServerID {
+				return fail(fmt.Errorf("wlx/wire: %s invalid server new_id %#x (must be >= %#x)", msg.Name, newID, minServerID))
+			}
 			var targetIface *wlx.InterfaceDesc
 			if i < len(msg.Types) {
 				targetIface = msg.Types[i]
 			}
-			c.registerServerObjectLocked(newID, targetIface, parentVersion)
+			c.serverObjs[newID] = &objEntry{
+				iface:   targetIface,
+				version: parentVersion,
+				alive:   true,
+			}
 			dst[i] = wlx.Arg{
-				Kind: wlx.ArgNewID,
-				U64:  uint64(newID),
-				Obj:  wlx.NewObject(c, targetIface, newID, parentVersion, 0),
+				U64: uint64(newID),
+				Obj: wlx.NewObject(c, targetIface, newID, parentVersion, 0),
 			}
 
-		case wlx.ArgFD:
+		case 'h':
 			fd, ok := c.popInFDLocked()
 			if !ok {
 				return fail(fmt.Errorf("wlx/wire: %s missing fd for arg %d", msg.Name, i))
 			}
-			if nPopped < len(poppedFDs) {
-				poppedFDs[nPopped] = fd
-				nPopped++
-			}
 			dst[i] = wlx.FDArg(fd)
 
 		default:
-			return fail(fmt.Errorf("wlx/wire: unknown event arg kind %d", kind))
+			return fail(fmt.Errorf("wlx/wire: unknown event signature char %q in %s", typ, msg.Name))
 		}
+		i++
 	}
-
-	return len(msg.Args), nil
+	return i, nil
 }

@@ -51,10 +51,7 @@ func (a *cArena) alloc(n, align int) uintptr {
 		a.off = (a.off + align - 1) &^ (align - 1)
 	}
 	if a.cur == nil || a.off+n > len(a.cur) {
-		sz := arenaChunkSize
-		if n > sz {
-			sz = (n + 4095) &^ 4095
-		}
+		sz := max(arenaChunkSize, (n+4095)&^4095)
 		mem, err := unix.Mmap(-1, 0, sz, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
 		if err != nil {
 			panic(fmt.Sprintf("wlx/sys: cArena mmap: %v", err))
@@ -96,30 +93,28 @@ var (
 // Core interfaces (desc.IsCore) are resolved via dlsym from libwayland-client.so
 // so WSI drivers and libwayland see canonical symbol addresses; extension
 // interfaces are materialized automatically into cArena on first use.
-func cInterfacePtr(desc *wlx.InterfaceDesc) (uintptr, error) {
+func cInterfacePtr(desc *wlx.InterfaceDesc) uintptr {
 	if desc == nil {
-		return 0, nil
+		return 0
 	}
 	ifaceMu.Lock()
 	defer ifaceMu.Unlock()
 	return cInterfacePtrLocked(desc)
 }
 
-func cInterfacePtrLocked(desc *wlx.InterfaceDesc) (uintptr, error) {
+func cInterfacePtrLocked(desc *wlx.InterfaceDesc) uintptr {
 	if desc == nil {
-		return 0, nil
+		return 0
 	}
 	if p, ok := ifaceCache[desc]; ok {
-		return p, nil
+		return p
 	}
 
 	if desc.IsCore {
-		addr, err := purego.Dlsym(libHandle, desc.Name+"_interface")
-		if err == nil && addr != 0 {
+		if addr, err := purego.Dlsym(libHandle, desc.Name+"_interface"); err == nil && addr != 0 {
 			ifaceCache[desc] = addr
-			return addr, nil
+			return addr
 		}
-		// Fallback to cArena if a newer core interface isn't in an older libwayland-client.
 	}
 
 	// Pre-allocate and cache the wl_interface struct BEFORE materializing message
@@ -127,28 +122,19 @@ func cInterfacePtrLocked(desc *wlx.InterfaceDesc) (uintptr, error) {
 	p := ifaceArena.alloc(int(unsafe.Sizeof(cWLInterface{})), 8)
 	ifaceCache[desc] = p
 
-	methodsPtr, err := materializeMessagesLocked(desc.Requests)
-	if err != nil {
-		return 0, err
-	}
-	eventsPtr, err := materializeMessagesLocked(desc.Events)
-	if err != nil {
-		return 0, err
-	}
-
 	ci := (*cWLInterface)(cptr(p))
 	ci.name = ifaceArena.cstr(desc.Name)
 	ci.version = int32(desc.Version)
 	ci.methodCount = int32(len(desc.Requests))
-	ci.methods = methodsPtr
+	ci.methods = materializeMessagesLocked(desc.Requests)
 	ci.eventCount = int32(len(desc.Events))
-	ci.events = eventsPtr
-	return p, nil
+	ci.events = materializeMessagesLocked(desc.Events)
+	return p
 }
 
-func materializeMessagesLocked(msgs []wlx.MsgDesc) (uintptr, error) {
+func materializeMessagesLocked(msgs []wlx.MsgDesc) uintptr {
 	if len(msgs) == 0 {
-		return 0, nil
+		return 0
 	}
 	msgSize := int(unsafe.Sizeof(cWLMessage{}))
 	base := ifaceArena.alloc(len(msgs)*msgSize, 8)
@@ -159,11 +145,7 @@ func materializeMessagesLocked(msgs []wlx.MsgDesc) (uintptr, error) {
 		if len(m.Types) > 0 {
 			ptrs := make([]uintptr, len(m.Types))
 			for j, td := range m.Types {
-				tp, err := cInterfacePtrLocked(td)
-				if err != nil {
-					return 0, err
-				}
-				ptrs[j] = tp
+				ptrs[j] = cInterfacePtrLocked(td)
 			}
 			typesPtr = ifaceArena.ptrArray(ptrs)
 		}
@@ -173,7 +155,7 @@ func materializeMessagesLocked(msgs []wlx.MsgDesc) (uintptr, error) {
 			types:     typesPtr,
 		}
 	}
-	return base, nil
+	return base
 }
 
 // cptr converts a C memory address (from mmap or libwayland-client) to unsafe.Pointer.

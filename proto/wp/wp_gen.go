@@ -70,357 +70,78 @@ var LinuxDrmSyncobjSurfaceV1Interface = wlx.InterfaceDesc{
 
 func init() {
 	ViewporterInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "get_viewport",
-			Signature:  "no",
-			Types:      []*wlx.InterfaceDesc{&ViewportInterface, &core.SurfaceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID, wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: 0,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "get_viewport", Signature: "no", Types: []*wlx.InterfaceDesc{&ViewportInterface, &core.SurfaceInterface}},
 	}
 	ViewportInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "set_source",
-			Signature:  "ffff",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgFixed, wlx.ArgFixed, wlx.ArgFixed, wlx.ArgFixed},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_destination",
-			Signature:  "ii",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "set_source", Signature: "ffff", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil}},
+		{Name: "set_destination", Signature: "ii", Types: []*wlx.InterfaceDesc{nil, nil}},
 	}
 	FractionalScaleManagerV1Interface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "get_fractional_scale",
-			Signature:  "no",
-			Types:      []*wlx.InterfaceDesc{&FractionalScaleV1Interface, &core.SurfaceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID, wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: 0,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "get_fractional_scale", Signature: "no", Types: []*wlx.InterfaceDesc{&FractionalScaleV1Interface, &core.SurfaceInterface}},
 	}
 	FractionalScaleV1Interface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
 	}
 	FractionalScaleV1Interface.Events = []wlx.MsgDesc{
-		{
-			Name:       "preferred_scale",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "preferred_scale", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	CursorShapeManagerV1Interface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "get_pointer",
-			Signature:  "no",
-			Types:      []*wlx.InterfaceDesc{&CursorShapeDeviceV1Interface, &core.PointerInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID, wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "get_tablet_tool_v2",
-			Signature:  "no",
-			Types:      []*wlx.InterfaceDesc{&CursorShapeDeviceV1Interface, nil},
-			Args:       []wlx.ArgKind{wlx.ArgNewID, wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: 0,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "get_pointer", Signature: "no", Types: []*wlx.InterfaceDesc{&CursorShapeDeviceV1Interface, &core.PointerInterface}},
+		{Name: "get_tablet_tool_v2", Signature: "no", Types: []*wlx.InterfaceDesc{&CursorShapeDeviceV1Interface, nil}},
 	}
 	CursorShapeDeviceV1Interface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "set_shape",
-			Signature:  "uu",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "set_shape", Signature: "uu", Types: []*wlx.InterfaceDesc{nil, nil}},
 	}
 	LinuxDmabufV1Interface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "create_params",
-			Signature:  "n",
-			Types:      []*wlx.InterfaceDesc{&LinuxBufferParamsV1Interface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "get_default_feedback",
-			Signature:  "4n",
-			Types:      []*wlx.InterfaceDesc{&LinuxDmabufFeedbackV1Interface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      4,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "get_surface_feedback",
-			Signature:  "4no",
-			Types:      []*wlx.InterfaceDesc{&LinuxDmabufFeedbackV1Interface, &core.SurfaceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID, wlx.ArgObject},
-			Since:      4,
-			NewIDIndex: 0,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "create_params", Signature: "n", Types: []*wlx.InterfaceDesc{&LinuxBufferParamsV1Interface}},
+		{Name: "get_default_feedback", Signature: "4n", Types: []*wlx.InterfaceDesc{&LinuxDmabufFeedbackV1Interface}},
+		{Name: "get_surface_feedback", Signature: "4no", Types: []*wlx.InterfaceDesc{&LinuxDmabufFeedbackV1Interface, &core.SurfaceInterface}},
 	}
 	LinuxDmabufV1Interface.Events = []wlx.MsgDesc{
-		{
-			Name:       "format",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "modifier",
-			Signature:  "3uuu",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgUint, wlx.ArgUint},
-			Since:      3,
-			NewIDIndex: -1,
-		},
+		{Name: "format", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "modifier", Signature: "3uuu", Types: []*wlx.InterfaceDesc{nil, nil, nil}},
 	}
 	LinuxBufferParamsV1Interface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "add",
-			Signature:  "huuuuu",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgFD, wlx.ArgUint, wlx.ArgUint, wlx.ArgUint, wlx.ArgUint, wlx.ArgUint},
-			Since:      1,
-			FDCount:    1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "create",
-			Signature:  "iiuu",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt, wlx.ArgUint, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "create_immed",
-			Signature:  "2niiuu",
-			Types:      []*wlx.InterfaceDesc{&core.BufferInterface, nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgNewID, wlx.ArgInt, wlx.ArgInt, wlx.ArgUint, wlx.ArgUint},
-			Since:      2,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "set_sampling_device",
-			Signature:  "6a",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgArray},
-			Since:      6,
-			NewIDIndex: -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "add", Signature: "huuuuu", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil, nil, nil}},
+		{Name: "create", Signature: "iiuu", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil}},
+		{Name: "create_immed", Signature: "2niiuu", Types: []*wlx.InterfaceDesc{&core.BufferInterface, nil, nil, nil, nil}},
+		{Name: "set_sampling_device", Signature: "6a", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	LinuxBufferParamsV1Interface.Events = []wlx.MsgDesc{
-		{
-			Name:       "created",
-			Signature:  "n",
-			Types:      []*wlx.InterfaceDesc{&core.BufferInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "failed",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "created", Signature: "n", Types: []*wlx.InterfaceDesc{&core.BufferInterface}},
+		{Name: "failed", Signature: ""},
 	}
 	LinuxDmabufFeedbackV1Interface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
 	}
 	LinuxDmabufFeedbackV1Interface.Events = []wlx.MsgDesc{
-		{
-			Name:       "done",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "format_table",
-			Signature:  "hu",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgFD, wlx.ArgUint},
-			Since:      1,
-			FDCount:    1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "main_device",
-			Signature:  "a",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgArray},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "tranche_done",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "tranche_target_device",
-			Signature:  "a",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgArray},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "tranche_formats",
-			Signature:  "a",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgArray},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "tranche_flags",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "done", Signature: ""},
+		{Name: "format_table", Signature: "hu", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "main_device", Signature: "a", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "tranche_done", Signature: ""},
+		{Name: "tranche_target_device", Signature: "a", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "tranche_formats", Signature: "a", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "tranche_flags", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	LinuxDrmSyncobjManagerV1Interface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "get_surface",
-			Signature:  "no",
-			Types:      []*wlx.InterfaceDesc{&LinuxDrmSyncobjSurfaceV1Interface, &core.SurfaceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID, wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "import_timeline",
-			Signature:  "nh",
-			Types:      []*wlx.InterfaceDesc{&LinuxDrmSyncobjTimelineV1Interface, nil},
-			Args:       []wlx.ArgKind{wlx.ArgNewID, wlx.ArgFD},
-			Since:      1,
-			FDCount:    1,
-			NewIDIndex: 0,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "get_surface", Signature: "no", Types: []*wlx.InterfaceDesc{&LinuxDrmSyncobjSurfaceV1Interface, &core.SurfaceInterface}},
+		{Name: "import_timeline", Signature: "nh", Types: []*wlx.InterfaceDesc{&LinuxDrmSyncobjTimelineV1Interface, nil}},
 	}
 	LinuxDrmSyncobjTimelineV1Interface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
 	}
 	LinuxDrmSyncobjSurfaceV1Interface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "set_acquire_point",
-			Signature:  "ouu",
-			Types:      []*wlx.InterfaceDesc{&LinuxDrmSyncobjTimelineV1Interface, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgUint, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_release_point",
-			Signature:  "ouu",
-			Types:      []*wlx.InterfaceDesc{&LinuxDrmSyncobjTimelineV1Interface, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgUint, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "set_acquire_point", Signature: "ouu", Types: []*wlx.InterfaceDesc{&LinuxDrmSyncobjTimelineV1Interface, nil, nil}},
+		{Name: "set_release_point", Signature: "ouu", Types: []*wlx.InterfaceDesc{&LinuxDrmSyncobjTimelineV1Interface, nil, nil}},
 	}
 }
 
@@ -435,13 +156,13 @@ type Viewporter struct {
 func ViewporterFromObject(o wlx.Object) Viewporter { return Viewporter{Object: o} }
 
 func (p Viewporter) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p Viewporter) GetViewport(surface core.Surface) (Viewport, error) {
 	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(surface.Object)}
-	obj, err := p.Marshal(1, &ViewportInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(1, &ViewportInterface, p.Version(), args[:])
 	if err != nil {
 		return Viewport{}, err
 	}
@@ -462,19 +183,19 @@ type Viewport struct {
 func ViewportFromObject(o wlx.Object) Viewport { return Viewport{Object: o} }
 
 func (p Viewport) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p Viewport) SetSource(x wlx.Fixed, y wlx.Fixed, width wlx.Fixed, height wlx.Fixed) error {
 	args := [4]wlx.Arg{wlx.FixedArg(x), wlx.FixedArg(y), wlx.FixedArg(width), wlx.FixedArg(height)}
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(1, nil, 0, args[:])
 	return err
 }
 
 func (p Viewport) SetDestination(width int32, height int32) error {
 	args := [2]wlx.Arg{wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(2, nil, 0, args[:])
 	return err
 }
 
@@ -491,13 +212,13 @@ func FractionalScaleManagerV1FromObject(o wlx.Object) FractionalScaleManagerV1 {
 }
 
 func (p FractionalScaleManagerV1) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p FractionalScaleManagerV1) GetFractionalScale(surface core.Surface) (FractionalScaleV1, error) {
 	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(surface.Object)}
-	obj, err := p.Marshal(1, &FractionalScaleV1Interface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(1, &FractionalScaleV1Interface, p.Version(), args[:])
 	if err != nil {
 		return FractionalScaleV1{}, err
 	}
@@ -511,7 +232,7 @@ type FractionalScaleV1 struct {
 func FractionalScaleV1FromObject(o wlx.Object) FractionalScaleV1 { return FractionalScaleV1{Object: o} }
 
 func (p FractionalScaleV1) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
@@ -526,8 +247,6 @@ func (p FractionalScaleV1) SetListener(l FractionalScaleV1Listener) {
 			if l.PreferredScale != nil {
 				l.PreferredScale(args[0].Uint())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -541,13 +260,13 @@ func CursorShapeManagerV1FromObject(o wlx.Object) CursorShapeManagerV1 {
 }
 
 func (p CursorShapeManagerV1) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p CursorShapeManagerV1) GetPointer(pointer core.Pointer) (CursorShapeDeviceV1, error) {
 	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(pointer.Object)}
-	obj, err := p.Marshal(1, &CursorShapeDeviceV1Interface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(1, &CursorShapeDeviceV1Interface, p.Version(), args[:])
 	if err != nil {
 		return CursorShapeDeviceV1{}, err
 	}
@@ -556,7 +275,7 @@ func (p CursorShapeManagerV1) GetPointer(pointer core.Pointer) (CursorShapeDevic
 
 func (p CursorShapeManagerV1) GetTabletToolV2(tabletTool wlx.Object) (CursorShapeDeviceV1, error) {
 	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(tabletTool)}
-	obj, err := p.Marshal(2, &CursorShapeDeviceV1Interface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(2, &CursorShapeDeviceV1Interface, p.Version(), args[:])
 	if err != nil {
 		return CursorShapeDeviceV1{}, err
 	}
@@ -615,13 +334,13 @@ func CursorShapeDeviceV1FromObject(o wlx.Object) CursorShapeDeviceV1 {
 }
 
 func (p CursorShapeDeviceV1) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p CursorShapeDeviceV1) SetShape(serial uint32, shape uint32) error {
 	args := [2]wlx.Arg{wlx.UintArg(serial), wlx.UintArg(shape)}
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(1, nil, 0, args[:])
 	return err
 }
 
@@ -632,13 +351,13 @@ type LinuxDmabufV1 struct {
 func LinuxDmabufV1FromObject(o wlx.Object) LinuxDmabufV1 { return LinuxDmabufV1{Object: o} }
 
 func (p LinuxDmabufV1) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p LinuxDmabufV1) CreateParams() (LinuxBufferParamsV1, error) {
 	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(1, &LinuxBufferParamsV1Interface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(1, &LinuxBufferParamsV1Interface, p.Version(), args[:])
 	if err != nil {
 		return LinuxBufferParamsV1{}, err
 	}
@@ -647,7 +366,7 @@ func (p LinuxDmabufV1) CreateParams() (LinuxBufferParamsV1, error) {
 
 func (p LinuxDmabufV1) GetDefaultFeedback() (LinuxDmabufFeedbackV1, error) {
 	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(2, &LinuxDmabufFeedbackV1Interface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(2, &LinuxDmabufFeedbackV1Interface, p.Version(), args[:])
 	if err != nil {
 		return LinuxDmabufFeedbackV1{}, err
 	}
@@ -656,7 +375,7 @@ func (p LinuxDmabufV1) GetDefaultFeedback() (LinuxDmabufFeedbackV1, error) {
 
 func (p LinuxDmabufV1) GetSurfaceFeedback(surface core.Surface) (LinuxDmabufFeedbackV1, error) {
 	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(surface.Object)}
-	obj, err := p.Marshal(3, &LinuxDmabufFeedbackV1Interface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(3, &LinuxDmabufFeedbackV1Interface, p.Version(), args[:])
 	if err != nil {
 		return LinuxDmabufFeedbackV1{}, err
 	}
@@ -679,8 +398,6 @@ func (p LinuxDmabufV1) SetListener(l LinuxDmabufV1Listener) {
 			if l.Modifier != nil {
 				l.Modifier(args[0].Uint(), args[1].Uint(), args[2].Uint())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -712,25 +429,25 @@ func LinuxBufferParamsV1FromObject(o wlx.Object) LinuxBufferParamsV1 {
 }
 
 func (p LinuxBufferParamsV1) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p LinuxBufferParamsV1) Add(fd int, planeIdx uint32, offset uint32, stride uint32, modifierHi uint32, modifierLo uint32) error {
 	args := [6]wlx.Arg{wlx.FDArg(fd), wlx.UintArg(planeIdx), wlx.UintArg(offset), wlx.UintArg(stride), wlx.UintArg(modifierHi), wlx.UintArg(modifierLo)}
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(1, nil, 0, args[:])
 	return err
 }
 
 func (p LinuxBufferParamsV1) Create(width int32, height int32, format uint32, flags uint32) error {
 	args := [4]wlx.Arg{wlx.IntArg(width), wlx.IntArg(height), wlx.UintArg(format), wlx.UintArg(flags)}
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(2, nil, 0, args[:])
 	return err
 }
 
 func (p LinuxBufferParamsV1) CreateImmed(width int32, height int32, format uint32, flags uint32) (core.Buffer, error) {
 	args := [5]wlx.Arg{wlx.NewIDArg(), wlx.IntArg(width), wlx.IntArg(height), wlx.UintArg(format), wlx.UintArg(flags)}
-	obj, err := p.Marshal(3, &core.BufferInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(3, &core.BufferInterface, p.Version(), args[:])
 	if err != nil {
 		return core.Buffer{}, err
 	}
@@ -739,7 +456,7 @@ func (p LinuxBufferParamsV1) CreateImmed(width int32, height int32, format uint3
 
 func (p LinuxBufferParamsV1) SetSamplingDevice(device []byte) error {
 	args := [1]wlx.Arg{wlx.ArrayArg(device)}
-	_, err := p.Marshal(4, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(4, nil, 0, args[:])
 	return err
 }
 
@@ -759,8 +476,6 @@ func (p LinuxBufferParamsV1) SetListener(l LinuxBufferParamsV1Listener) {
 			if l.Failed != nil {
 				l.Failed()
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -779,7 +494,7 @@ func LinuxDmabufFeedbackV1FromObject(o wlx.Object) LinuxDmabufFeedbackV1 {
 }
 
 func (p LinuxDmabufFeedbackV1) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
@@ -804,7 +519,7 @@ func (p LinuxDmabufFeedbackV1) SetListener(l LinuxDmabufFeedbackV1Listener) {
 			if l.FormatTable != nil {
 				l.FormatTable(args[0].FD(), args[1].Uint())
 			} else {
-				wlx.CloseArgFDs(args)
+				wlx.CloseFD(args[0].FD())
 			}
 		case 2:
 			if l.MainDevice != nil {
@@ -826,8 +541,6 @@ func (p LinuxDmabufFeedbackV1) SetListener(l LinuxDmabufFeedbackV1Listener) {
 			if l.TrancheFlags != nil {
 				l.TrancheFlags(args[0].Uint())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -846,13 +559,13 @@ func LinuxDrmSyncobjManagerV1FromObject(o wlx.Object) LinuxDrmSyncobjManagerV1 {
 }
 
 func (p LinuxDrmSyncobjManagerV1) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p LinuxDrmSyncobjManagerV1) GetSurface(surface core.Surface) (LinuxDrmSyncobjSurfaceV1, error) {
 	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(surface.Object)}
-	obj, err := p.Marshal(1, &LinuxDrmSyncobjSurfaceV1Interface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(1, &LinuxDrmSyncobjSurfaceV1Interface, p.Version(), args[:])
 	if err != nil {
 		return LinuxDrmSyncobjSurfaceV1{}, err
 	}
@@ -861,7 +574,7 @@ func (p LinuxDrmSyncobjManagerV1) GetSurface(surface core.Surface) (LinuxDrmSync
 
 func (p LinuxDrmSyncobjManagerV1) ImportTimeline(fd int) (LinuxDrmSyncobjTimelineV1, error) {
 	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.FDArg(fd)}
-	obj, err := p.Marshal(2, &LinuxDrmSyncobjTimelineV1Interface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(2, &LinuxDrmSyncobjTimelineV1Interface, p.Version(), args[:])
 	if err != nil {
 		return LinuxDrmSyncobjTimelineV1{}, err
 	}
@@ -877,7 +590,7 @@ func LinuxDrmSyncobjTimelineV1FromObject(o wlx.Object) LinuxDrmSyncobjTimelineV1
 }
 
 func (p LinuxDrmSyncobjTimelineV1) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
@@ -899,18 +612,18 @@ func LinuxDrmSyncobjSurfaceV1FromObject(o wlx.Object) LinuxDrmSyncobjSurfaceV1 {
 }
 
 func (p LinuxDrmSyncobjSurfaceV1) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p LinuxDrmSyncobjSurfaceV1) SetAcquirePoint(timeline LinuxDrmSyncobjTimelineV1, pointHi uint32, pointLo uint32) error {
 	args := [3]wlx.Arg{wlx.ObjectArg(timeline.Object), wlx.UintArg(pointHi), wlx.UintArg(pointLo)}
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(1, nil, 0, args[:])
 	return err
 }
 
 func (p LinuxDrmSyncobjSurfaceV1) SetReleasePoint(timeline LinuxDrmSyncobjTimelineV1, pointHi uint32, pointLo uint32) error {
 	args := [3]wlx.Arg{wlx.ObjectArg(timeline.Object), wlx.UintArg(pointHi), wlx.UintArg(pointLo)}
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(2, nil, 0, args[:])
 	return err
 }

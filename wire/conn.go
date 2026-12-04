@@ -28,68 +28,6 @@ const (
 	recvByteBufSize  = 16 * 1024
 )
 
-// Internal minimal descriptors for wl_display and wl_callback so package wire
-// has zero import dependency on generated protocol packages.
-var (
-	internalCallbackDesc = wlx.InterfaceDesc{
-		Name:    "wl_callback",
-		Version: 1,
-		IsCore:  true,
-		Events: []wlx.MsgDesc{
-			{
-				Name:       "done",
-				Signature:  "u",
-				Types:      []*wlx.InterfaceDesc{nil},
-				Args:       []wlx.ArgKind{wlx.ArgUint},
-				Since:      1,
-				NewIDIndex: -1,
-			},
-		},
-	}
-
-	internalDisplayDesc = wlx.InterfaceDesc{
-		Name:    "wl_display",
-		Version: 1,
-		IsCore:  true,
-		Requests: []wlx.MsgDesc{
-			{
-				Name:       "sync",
-				Signature:  "n",
-				Types:      []*wlx.InterfaceDesc{&internalCallbackDesc},
-				Args:       []wlx.ArgKind{wlx.ArgNewID},
-				Since:      1,
-				NewIDIndex: 0,
-			},
-			{
-				Name:       "get_registry",
-				Signature:  "n",
-				Types:      []*wlx.InterfaceDesc{nil},
-				Args:       []wlx.ArgKind{wlx.ArgNewID},
-				Since:      1,
-				NewIDIndex: 0,
-			},
-		},
-		Events: []wlx.MsgDesc{
-			{
-				Name:       "error",
-				Signature:  "ous",
-				Types:      []*wlx.InterfaceDesc{nil, nil, nil},
-				Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgUint, wlx.ArgString},
-				Since:      1,
-				NewIDIndex: -1,
-			},
-			{
-				Name:       "delete_id",
-				Signature:  "u",
-				Types:      []*wlx.InterfaceDesc{nil},
-				Args:       []wlx.ArgKind{wlx.ArgUint},
-				Since:      1,
-				NewIDIndex: -1,
-			},
-		},
-	}
-)
-
 func init() {
 	wlx.RegisterBackend(wlx.BackendWire, func(opts wlx.Options) (wlx.Transport, error) {
 		return Connect(opts)
@@ -106,10 +44,9 @@ type objEntry struct {
 
 // Conn is a pure-Go Wayland wire protocol connection implementing wlx.Transport.
 type Conn struct {
-	mu     sync.Mutex
-	fd     int
-	closed bool
-
+	mu       sync.Mutex
+	fd       int
+	closed   bool
 	fatalErr error
 
 	// Client object table: dense slice indexed by object ID (index 1 = wl_display).
@@ -119,11 +56,9 @@ type Conn struct {
 	// Server-allocated object table (IDs >= 0xFF000000).
 	serverObjs map[uint32]*objEntry
 
-	// Outbound staging buffers.
 	outBytes []byte
 	outFDs   []int
 
-	// Inbound staging buffers.
 	inBytes []byte
 	inOff   int
 	inFDs   []int
@@ -153,10 +88,8 @@ func Connect(opts wlx.Options) (*Conn, error) {
 		display = "wayland-0"
 	}
 
-	var sockPath string
-	if filepath.IsAbs(display) {
-		sockPath = display
-	} else {
+	sockPath := display
+	if !filepath.IsAbs(display) {
 		runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
 		if runtimeDir == "" {
 			return nil, fmt.Errorf("wlx/wire: XDG_RUNTIME_DIR is not set")
@@ -194,7 +127,7 @@ func ConnectFD(fd int) (*Conn, error) {
 		inBytes:    make([]byte, 0, 4096),
 	}
 	c.clientObjs[displayObjectID] = objEntry{
-		iface:   &internalDisplayDesc,
+		iface:   &wlx.CoreDisplayDesc,
 		version: 1,
 		alive:   true,
 	}
@@ -204,7 +137,7 @@ func ConnectFD(fd int) (*Conn, error) {
 func (c *Conn) BackendName() string { return "wire" }
 
 func (c *Conn) Display() wlx.Object {
-	return wlx.NewObject(c, &internalDisplayDesc, displayObjectID, 1, 0)
+	return wlx.NewObject(c, &wlx.CoreDisplayDesc, displayObjectID, 1, 0)
 }
 
 func (c *Conn) DisplayFD() int {
@@ -277,36 +210,15 @@ func (c *Conn) allocClientIDLocked(iface *wlx.InterfaceDesc, version uint32) (ui
 	return id, nil
 }
 
-func (c *Conn) registerServerObjectLocked(id uint32, iface *wlx.InterfaceDesc, version uint32) {
-	if id >= minServerID {
-		c.serverObjs[id] = &objEntry{
-			iface:   iface,
-			version: version,
-			alive:   true,
-		}
-		return
-	}
-	for int(id) >= len(c.clientObjs) {
-		c.clientObjs = append(c.clientObjs, objEntry{})
-	}
-	c.clientObjs[id] = objEntry{
-		iface:   iface,
-		version: version,
-		alive:   true,
-	}
-}
-
 func (c *Conn) markZombieLocked(id uint32) {
 	if id == displayObjectID || id == 0 {
 		return
 	}
-	e := c.lookupLocked(id)
-	if e == nil {
-		return
+	if e := c.lookupLocked(id); e != nil {
+		e.alive = false
+		e.zombie = true
+		e.handler = nil
 	}
-	e.alive = false
-	e.zombie = true
-	e.handler = nil
 }
 
 func (c *Conn) deleteIDLocked(id uint32) {
@@ -331,7 +243,7 @@ func (c *Conn) popInFDLocked() (int, bool) {
 }
 
 // Marshal encodes and queues a Wayland request on obj.
-func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDesc, newVersion uint32, flags wlx.MarshalFlags, args []wlx.Arg) (wlx.Object, error) {
+func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDesc, newVersion uint32, args []wlx.Arg) (wlx.Object, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -346,11 +258,7 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 	if e == nil || !e.alive {
 		return wlx.Object{}, wlx.ErrDestroyed
 	}
-
-	iface := obj.Interface()
-	if iface == nil {
-		iface = e.iface
-	}
+	iface := e.iface
 	if iface == nil || int(opcode) >= len(iface.Requests) {
 		name := "<nil>"
 		if iface != nil {
@@ -361,7 +269,7 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 	msg := &iface.Requests[opcode]
 
 	var newID uint32
-	if msg.NewIDIndex >= 0 {
+	if newIface != nil {
 		if newVersion == 0 {
 			newVersion = e.version
 		}
@@ -379,7 +287,7 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 		return wlx.Object{}, err
 	}
 
-	if flags&wlx.MarshalDestroy != 0 || msg.IsDestructor {
+	if msg.IsDestructor {
 		c.markZombieLocked(obj.ID())
 	}
 
@@ -417,10 +325,7 @@ func (c *Conn) Flush() error {
 
 	for len(c.outBytes) > 0 {
 		var oob []byte
-		fdCount := len(c.outFDs)
-		if fdCount > maxFDsPerSendmsg {
-			fdCount = maxFDsPerSendmsg
-		}
+		fdCount := min(len(c.outFDs), maxFDsPerSendmsg)
 		if fdCount > 0 {
 			oob = unix.UnixRights(c.outFDs[:fdCount]...)
 		}
@@ -490,10 +395,7 @@ func (c *Conn) PrepareRead() (bool, error) {
 	if c.fatalErr != nil {
 		return false, c.fatalErr
 	}
-	if c.hasCompleteMessageLocked() {
-		return false, nil
-	}
-	return true, nil
+	return !c.hasCompleteMessageLocked(), nil
 }
 
 func (c *Conn) CancelRead() {}
@@ -525,45 +427,27 @@ func (c *Conn) ReadEvents() error {
 			if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK) {
 				return nil
 			}
-			c.mu.Lock()
-			c.fatalErr = fmt.Errorf("wlx/wire: recvmsg: %w", err)
-			err = c.fatalErr
-			c.mu.Unlock()
-			return err
+			return c.setFatal(fmt.Errorf("wlx/wire: recvmsg: %w", err))
 		}
-
 		if flags&unix.MSG_CTRUNC != 0 {
-			c.mu.Lock()
-			c.fatalErr = fmt.Errorf("wlx/wire: ancillary control message truncated (MSG_CTRUNC)")
-			err = c.fatalErr
-			c.mu.Unlock()
-			return err
+			return c.setFatal(fmt.Errorf("wlx/wire: ancillary control message truncated (MSG_CTRUNC)"))
 		}
 
 		var gotFDs []int
 		if oobn > 0 {
 			scms, perr := unix.ParseSocketControlMessage(oob[:oobn])
 			if perr != nil {
-				c.mu.Lock()
-				c.fatalErr = fmt.Errorf("wlx/wire: parse cmsg: %w", perr)
-				err = c.fatalErr
-				c.mu.Unlock()
-				return err
+				return c.setFatal(fmt.Errorf("wlx/wire: parse cmsg: %w", perr))
 			}
 			for _, scm := range scms {
-				fds, rerr := unix.ParseUnixRights(&scm)
-				if rerr != nil {
-					continue
+				if fds, rerr := unix.ParseUnixRights(&scm); rerr == nil {
+					gotFDs = append(gotFDs, fds...)
 				}
-				gotFDs = append(gotFDs, fds...)
 			}
 		}
 
 		if n == 0 && len(gotFDs) == 0 {
-			c.mu.Lock()
-			c.fatalErr = wlx.ErrDisconnected
-			c.mu.Unlock()
-			return wlx.ErrDisconnected
+			return c.setFatal(wlx.ErrDisconnected)
 		}
 
 		c.mu.Lock()
@@ -574,14 +458,20 @@ func (c *Conn) ReadEvents() error {
 			c.mu.Unlock()
 			return wlx.ErrDisconnected
 		}
-		if n > 0 {
-			c.inBytes = append(c.inBytes, tmp[:n]...)
-		}
-		if len(gotFDs) > 0 {
-			c.inFDs = append(c.inFDs, gotFDs...)
-		}
+		c.inBytes = append(c.inBytes, tmp[:n]...)
+		c.inFDs = append(c.inFDs, gotFDs...)
 		c.mu.Unlock()
 	}
+}
+
+func (c *Conn) setFatal(err error) error {
+	c.mu.Lock()
+	if c.fatalErr == nil {
+		c.fatalErr = err
+	}
+	out := c.fatalErr
+	c.mu.Unlock()
+	return out
 }
 
 // DispatchPending dispatches all complete queued events without blocking on I/O.
@@ -589,6 +479,7 @@ func (c *Conn) DispatchPending() error {
 	for {
 		var (
 			handler wlx.EventHandler
+			msgSig  string
 			opcode  uint16
 			argsBuf [16]wlx.Arg
 			nArgs   int
@@ -640,26 +531,18 @@ func (c *Conn) DispatchPending() error {
 		}
 
 		entry := c.lookupLocked(objID)
-		if entry == nil {
-			// Unknown object; cannot safely drain FDs if any were attached, so stop with framing error.
-			c.fatalErr = fmt.Errorf("wlx/wire: event opcode %d for unknown object %d", opcode, objID)
-			err := c.fatalErr
-			c.mu.Unlock()
-			return err
-		}
-
-		if entry.iface == nil || int(opcode) >= len(entry.iface.Events) {
-			c.fatalErr = fmt.Errorf("wlx/wire: invalid event opcode %d on object %d", opcode, objID)
+		if entry == nil || entry.iface == nil || int(opcode) >= len(entry.iface.Events) {
+			c.fatalErr = fmt.Errorf("wlx/wire: unexpected event opcode %d for object %d", opcode, objID)
 			err := c.fatalErr
 			c.mu.Unlock()
 			return err
 		}
 		msg := &entry.iface.Events[opcode]
 
-		// Zombie object: silently drop payload AND drain/close any carried FDs
-		// so the ancillary FD ring stays synchronized with subsequent messages!
+		// Zombie object: drop payload AND drain/close any carried FDs so the
+		// ancillary FD ring stays synchronized with subsequent messages.
 		if entry.zombie {
-			for i := uint8(0); i < msg.FDCount; i++ {
+			for i := wlx.SigFDCount(msg.Signature); i > 0; i-- {
 				if fd, ok := c.popInFDLocked(); ok {
 					_ = unix.Close(fd)
 				}
@@ -678,6 +561,7 @@ func (c *Conn) DispatchPending() error {
 		}
 
 		handler = entry.handler
+		msgSig = msg.Signature
 		// wl_callback.done is a server-side destructor event; mark zombie immediately.
 		if entry.iface.Name == "wl_callback" && opcode == 0 {
 			c.markZombieLocked(objID)
@@ -688,7 +572,7 @@ func (c *Conn) DispatchPending() error {
 		if handler != nil {
 			handler(opcode, argsBuf[:nArgs])
 		} else {
-			wlx.CloseArgFDs(argsBuf[:nArgs])
+			wlx.CloseEventFDs(msgSig, argsBuf[:nArgs])
 		}
 	}
 }
@@ -732,8 +616,7 @@ func (c *Conn) handleDisplayEventLocked(opcode uint16, payload []byte) error {
 		if len(payload) < 4 {
 			return fmt.Errorf("wlx/wire: truncated wl_display.delete_id")
 		}
-		id := binary.LittleEndian.Uint32(payload[0:4])
-		c.deleteIDLocked(id)
+		c.deleteIDLocked(binary.LittleEndian.Uint32(payload[0:4]))
 		return nil
 
 	default:
@@ -743,7 +626,7 @@ func (c *Conn) handleDisplayEventLocked(opcode uint16, payload []byte) error {
 
 // Roundtrip sends wl_display.sync and dispatches until the server replies.
 func (c *Conn) Roundtrip() error {
-	cb, err := c.Marshal(c.Display(), 0, &internalCallbackDesc, 1, 0, []wlx.Arg{wlx.NewIDArg()})
+	cb, err := c.Marshal(c.Display(), 0, &wlx.CoreCallbackDesc, 1, []wlx.Arg{wlx.NewIDArg()})
 	if err != nil {
 		return err
 	}

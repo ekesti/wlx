@@ -1,6 +1,7 @@
 package wlx
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -10,8 +11,8 @@ import (
 type Backend uint8
 
 const (
-	// BackendAuto selects the best available backend (currently wire by default,
-	// or overridden via WLX_BACKEND=wire|sys).
+	// BackendAuto selects the best available backend (wire first, falling back
+	// to sys; overridden via WLX_BACKEND=wire|sys).
 	BackendAuto Backend = iota
 	// BackendWire forces the pure-Go Wayland wire protocol backend.
 	BackendWire
@@ -38,8 +39,8 @@ func RegisterBackend(b Backend, fn Opener) {
 }
 
 // Connect opens a Wayland connection using the requested backend.
-// If opts.Backend is BackendAuto, the WLX_BACKEND environment variable ("wire"
-// or "sys") takes precedence; otherwise wire is tried first, then sys.
+// If opts.Backend is BackendAuto, WLX_BACKEND ("wire" or "sys") takes
+// precedence; otherwise wire is tried first, then sys.
 func Connect(opts Options) (Transport, error) {
 	b := opts.Backend
 	if b == BackendAuto {
@@ -59,13 +60,26 @@ func Connect(opts Options) (Transport, error) {
 		return fn(opts)
 	}
 
+	var wireErr error
 	if fn := openers[BackendWire]; fn != nil {
-		if t, err := fn(opts); err == nil {
+		t, err := fn(opts)
+		if err == nil {
 			return t, nil
 		}
+		wireErr = err
 	}
 	if fn := openers[BackendSys]; fn != nil {
-		return fn(opts)
+		t, err := fn(opts)
+		if err == nil {
+			return t, nil
+		}
+		if wireErr != nil {
+			return nil, errors.Join(wireErr, err)
+		}
+		return nil, err
+	}
+	if wireErr != nil {
+		return nil, wireErr
 	}
 	return nil, fmt.Errorf("%w: no wlx backend registered (import wlx/wire and/or wlx/sys)", ErrUnsupported)
 }

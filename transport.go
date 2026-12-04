@@ -29,29 +29,12 @@ func (e *ProtocolError) Error() string {
 	return fmt.Sprintf("wlx: protocol error on object@%d (code %d): %s", e.ObjectID, e.Code, e.Message)
 }
 
-// ArgKind identifies the Wayland wire/ABI type of a message argument.
-type ArgKind uint8
-
-const (
-	ArgInt ArgKind = iota
-	ArgUint
-	ArgFixed
-	ArgString
-	ArgObject
-	ArgNewID
-	ArgArray
-	ArgFD
-)
-
 // Arg is a single marshaled or unmarshaled Wayland argument.
 //
-// For ArgString, HasStr distinguishes an empty string "" (HasStr == true) from
-// a NULL nullable string (HasStr == false).
-// For ArgArray, Bytes is borrowed from the transport read buffer during an
-// EventHandler callback; callers retaining the slice must copy it.
-// For ArgFD in incoming events, FD ownership transfers to the EventHandler.
+// For string args, HasStr distinguishes an empty string "" (HasStr == true)
+// from a NULL nullable string (HasStr == false).
+// For FD args in incoming events, FD ownership transfers to the EventHandler.
 type Arg struct {
-	Kind   ArgKind
 	U64    uint64
 	Str    string
 	HasStr bool
@@ -59,20 +42,20 @@ type Arg struct {
 	Obj    Object
 }
 
-func IntArg(v int32) Arg       { return Arg{Kind: ArgInt, U64: uint64(uint32(v))} }
-func UintArg(v uint32) Arg     { return Arg{Kind: ArgUint, U64: uint64(v)} }
-func FixedArg(v Fixed) Arg     { return Arg{Kind: ArgFixed, U64: uint64(uint32(v))} }
-func StringArg(v string) Arg   { return Arg{Kind: ArgString, Str: v, HasStr: true} }
+func IntArg(v int32) Arg     { return Arg{U64: uint64(uint32(v))} }
+func UintArg(v uint32) Arg   { return Arg{U64: uint64(v)} }
+func FixedArg(v Fixed) Arg   { return Arg{U64: uint64(uint32(v))} }
+func StringArg(v string) Arg { return Arg{Str: v, HasStr: true} }
 func OptStringArg(v *string) Arg {
 	if v == nil {
-		return Arg{Kind: ArgString, HasStr: false}
+		return Arg{}
 	}
-	return Arg{Kind: ArgString, Str: *v, HasStr: true}
+	return Arg{Str: *v, HasStr: true}
 }
-func ObjectArg(v Object) Arg { return Arg{Kind: ArgObject, Obj: v} }
-func NewIDArg() Arg          { return Arg{Kind: ArgNewID} }
-func ArrayArg(v []byte) Arg  { return Arg{Kind: ArgArray, Bytes: v} }
-func FDArg(fd int) Arg       { return Arg{Kind: ArgFD, U64: uint64(uint32(int32(fd)))} }
+func ObjectArg(v Object) Arg { return Arg{Obj: v} }
+func NewIDArg() Arg          { return Arg{} }
+func ArrayArg(v []byte) Arg  { return Arg{Bytes: v} }
+func FDArg(fd int) Arg       { return Arg{U64: uint64(uint32(int32(fd)))} }
 
 func (a Arg) Int() int32     { return int32(uint32(a.U64)) }
 func (a Arg) Uint() uint32   { return uint32(a.U64) }
@@ -88,18 +71,79 @@ func (a Arg) OptString() *string {
 }
 
 // MsgDesc describes a single Wayland request or event.
-// Generated static MsgDesc tables are shared by both wire and sys backends.
+// Signature is the exact libwayland wl_message.signature string (including
+// leading since digits and '?' nullable prefixes) and is the single source of
+// truth for both wire encoding/decoding and sys wl_interface materialization.
 type MsgDesc struct {
 	Name         string
-	Signature    string           // Exact libwayland wl_message.signature (including since & '?' prefixes).
-	Types        []*InterfaceDesc // Length matches argument count in Signature (nil for non-object args).
-	Args         []ArgKind        // Expanded wire/ABI argument kinds (untyped new_id expanded to string,uint,new_id).
-	Nullable     []bool           // Per-arg allow-null mask (len == len(Args) or nil if none nullable).
-	Since        uint32
+	Signature    string
+	Types        []*InterfaceDesc
 	IsDestructor bool
-	FDCount      uint8
-	NewIDIndex   int8 // Index into Args of ArgNewID, or -1 if none.
-	UntypedNewID bool // True when XML new_id had no interface attribute (e.g. wl_registry.bind).
+}
+
+// SkipSigSince strips the optional leading decimal version prefix from a
+// Wayland message signature.
+func SkipSigSince(sig string) string {
+	i := 0
+	for i < len(sig) && sig[i] >= '0' && sig[i] <= '9' {
+		i++
+	}
+	return sig[i:]
+}
+
+// NextSigArg reads the next argument specifier from a Wayland signature
+// (after SkipSigSince). Returns the single-byte type code ('i','u','f','s',
+// 'o','n','a','h'), whether it was preceded by '?', and the remaining tail.
+func NextSigArg(sig string) (typ byte, nullable bool, rest string, ok bool) {
+	if len(sig) == 0 {
+		return 0, false, "", false
+	}
+	if sig[0] == '?' {
+		nullable = true
+		sig = sig[1:]
+		if len(sig) == 0 {
+			return 0, false, "", false
+		}
+	}
+	return sig[0], nullable, sig[1:], true
+}
+
+// SigArgCount returns the number of arguments encoded in sig.
+func SigArgCount(sig string) int {
+	sig = SkipSigSince(sig)
+	n := 0
+	for i := 0; i < len(sig); i++ {
+		if sig[i] != '?' {
+			n++
+		}
+	}
+	return n
+}
+
+// SigFDCount returns the number of file descriptor ('h') arguments in sig.
+func SigFDCount(sig string) int {
+	n := 0
+	for i := 0; i < len(sig); i++ {
+		if sig[i] == 'h' {
+			n++
+		}
+	}
+	return n
+}
+
+// CloseEventFDs closes any FD arguments in args according to sig.
+func CloseEventFDs(sig string, args []Arg) {
+	sig = SkipSigSince(sig)
+	for i := 0; i < len(args); i++ {
+		typ, _, rest, ok := NextSigArg(sig)
+		if !ok {
+			return
+		}
+		sig = rest
+		if typ == 'h' {
+			CloseFD(args[i].FD())
+		}
+	}
 }
 
 // InterfaceDesc describes a Wayland protocol interface.
@@ -112,12 +156,32 @@ type InterfaceDesc struct {
 	Events   []MsgDesc
 }
 
-// MarshalFlags controls request marshaling behavior.
-type MarshalFlags uint32
+// CoreDisplayDesc and CoreCallbackDesc are minimal shared descriptors for
+// wl_display and wl_callback so transport packages (wire, sys) have no import
+// dependency on generated proto packages.
+var (
+	CoreCallbackDesc = InterfaceDesc{
+		Name:    "wl_callback",
+		Version: 1,
+		IsCore:  true,
+		Events: []MsgDesc{
+			{Name: "done", Signature: "u", Types: []*InterfaceDesc{nil}},
+		},
+	}
 
-const (
-	// MarshalDestroy atomically destroys the proxy after marshaling a destructor request.
-	MarshalDestroy MarshalFlags = 1 << 0
+	CoreDisplayDesc = InterfaceDesc{
+		Name:    "wl_display",
+		Version: 1,
+		IsCore:  true,
+		Requests: []MsgDesc{
+			{Name: "sync", Signature: "n", Types: []*InterfaceDesc{&CoreCallbackDesc}},
+			{Name: "get_registry", Signature: "n", Types: []*InterfaceDesc{nil}},
+		},
+		Events: []MsgDesc{
+			{Name: "error", Signature: "ous", Types: []*InterfaceDesc{nil, nil, nil}},
+			{Name: "delete_id", Signature: "u", Types: []*InterfaceDesc{nil}},
+		},
+	}
 )
 
 // EventHandler receives decoded events for an Object.
@@ -159,11 +223,11 @@ func (o Object) SetHandler(fn EventHandler) {
 }
 
 // Marshal sends a request on o through its owning Transport.
-func (o Object) Marshal(opcode uint16, newIface *InterfaceDesc, newVersion uint32, flags MarshalFlags, args []Arg) (Object, error) {
+func (o Object) Marshal(opcode uint16, newIface *InterfaceDesc, newVersion uint32, args []Arg) (Object, error) {
 	if o.conn == nil {
 		return Object{}, ErrDestroyed
 	}
-	return o.conn.Marshal(o, opcode, newIface, newVersion, flags, args)
+	return o.conn.Marshal(o, opcode, newIface, newVersion, args)
 }
 
 // DestroyProxy destroys o locally without sending a Wayland destructor request.
@@ -188,8 +252,9 @@ type Transport interface {
 
 	// Marshal sends a Wayland request on obj.
 	// If the request creates a new object, newIface and newVersion describe it
-	// and the created Object is returned.
-	Marshal(obj Object, opcode uint16, newIface *InterfaceDesc, newVersion uint32, flags MarshalFlags, args []Arg) (Object, error)
+	// and the created Object is returned. Destructor semantics are driven by
+	// MsgDesc.IsDestructor on obj's interface.
+	Marshal(obj Object, opcode uint16, newIface *InterfaceDesc, newVersion uint32, args []Arg) (Object, error)
 
 	// SetHandler registers or replaces the event callback for obj.
 	SetHandler(obj Object, fn EventHandler)

@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"testing"
 
 	"github.com/ekesti/wlx"
@@ -180,23 +179,10 @@ func compareMsgs(t *testing.T, iface, kind string, got []wlx.MsgDesc, want []sca
 		if got[i].Signature != want[i].sig {
 			t.Errorf("%s.%s %s signature: got %q, want %q", iface, got[i].Name, kind, got[i].Signature, want[i].sig)
 		}
-		// Verify Types and Args slice lengths match non-prefix signature characters.
-		sigArgs := countSigArgs(want[i].sig)
-		if len(got[i].Args) != sigArgs || len(got[i].Types) != sigArgs {
-			t.Errorf("%s.%s %s arg metadata len: Args=%d Types=%d want %d (sig=%q)",
-				iface, got[i].Name, kind, len(got[i].Args), len(got[i].Types), sigArgs, want[i].sig)
+		sigArgs := wlx.SigArgCount(want[i].sig)
+		if len(got[i].Types) != sigArgs {
+			t.Errorf("%s.%s %s Types len=%d want %d (sig=%q)",
+				iface, got[i].Name, kind, len(got[i].Types), sigArgs, want[i].sig)
 		}
 	}
-}
-
-func countSigArgs(sig string) int {
-	// Strip leading version digits, then count non-'?' chars.
-	sig = strings.TrimLeft(sig, "0123456789")
-	n := 0
-	for i := 0; i < len(sig); i++ {
-		if sig[i] != '?' {
-			n++
-		}
-	}
-	return n
 }

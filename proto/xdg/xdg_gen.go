@@ -45,440 +45,82 @@ var ActivationTokenV1Interface = wlx.InterfaceDesc{
 
 func init() {
 	WmBaseInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "create_positioner",
-			Signature:  "n",
-			Types:      []*wlx.InterfaceDesc{&PositionerInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "get_xdg_surface",
-			Signature:  "no",
-			Types:      []*wlx.InterfaceDesc{&SurfaceInterface, &core.SurfaceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID, wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "pong",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "create_positioner", Signature: "n", Types: []*wlx.InterfaceDesc{&PositionerInterface}},
+		{Name: "get_xdg_surface", Signature: "no", Types: []*wlx.InterfaceDesc{&SurfaceInterface, &core.SurfaceInterface}},
+		{Name: "pong", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	WmBaseInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "ping",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "ping", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	PositionerInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "set_size",
-			Signature:  "ii",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_anchor_rect",
-			Signature:  "iiii",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt, wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_anchor",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_gravity",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_constraint_adjustment",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_offset",
-			Signature:  "ii",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_reactive",
-			Signature:  "3",
-			Since:      3,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_parent_size",
-			Signature:  "3ii",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt},
-			Since:      3,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_parent_configure",
-			Signature:  "3u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      3,
-			NewIDIndex: -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "set_size", Signature: "ii", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "set_anchor_rect", Signature: "iiii", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil}},
+		{Name: "set_anchor", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "set_gravity", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "set_constraint_adjustment", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "set_offset", Signature: "ii", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "set_reactive", Signature: "3"},
+		{Name: "set_parent_size", Signature: "3ii", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "set_parent_configure", Signature: "3u", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	SurfaceInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "get_toplevel",
-			Signature:  "n",
-			Types:      []*wlx.InterfaceDesc{&ToplevelInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "get_popup",
-			Signature:  "n?oo",
-			Types:      []*wlx.InterfaceDesc{&PopupInterface, &SurfaceInterface, &PositionerInterface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID, wlx.ArgObject, wlx.ArgObject},
-			Nullable:   []bool{false, true, false},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "set_window_geometry",
-			Signature:  "iiii",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt, wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "ack_configure",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "get_toplevel", Signature: "n", Types: []*wlx.InterfaceDesc{&ToplevelInterface}},
+		{Name: "get_popup", Signature: "n?oo", Types: []*wlx.InterfaceDesc{&PopupInterface, &SurfaceInterface, &PositionerInterface}},
+		{Name: "set_window_geometry", Signature: "iiii", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil}},
+		{Name: "ack_configure", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	SurfaceInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "configure",
-			Signature:  "u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "configure", Signature: "u", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	ToplevelInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "set_parent",
-			Signature:  "?o",
-			Types:      []*wlx.InterfaceDesc{&ToplevelInterface},
-			Args:       []wlx.ArgKind{wlx.ArgObject},
-			Nullable:   []bool{true},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_title",
-			Signature:  "s",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgString},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_app_id",
-			Signature:  "s",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgString},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "show_window_menu",
-			Signature:  "ouii",
-			Types:      []*wlx.InterfaceDesc{&core.SeatInterface, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgUint, wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "move",
-			Signature:  "ou",
-			Types:      []*wlx.InterfaceDesc{&core.SeatInterface, nil},
-			Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "resize",
-			Signature:  "ouu",
-			Types:      []*wlx.InterfaceDesc{&core.SeatInterface, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgUint, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_max_size",
-			Signature:  "ii",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_min_size",
-			Signature:  "ii",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_maximized",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "unset_maximized",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_fullscreen",
-			Signature:  "?o",
-			Types:      []*wlx.InterfaceDesc{&core.OutputInterface},
-			Args:       []wlx.ArgKind{wlx.ArgObject},
-			Nullable:   []bool{true},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "unset_fullscreen",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_minimized",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "set_parent", Signature: "?o", Types: []*wlx.InterfaceDesc{&ToplevelInterface}},
+		{Name: "set_title", Signature: "s", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "set_app_id", Signature: "s", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "show_window_menu", Signature: "ouii", Types: []*wlx.InterfaceDesc{&core.SeatInterface, nil, nil, nil}},
+		{Name: "move", Signature: "ou", Types: []*wlx.InterfaceDesc{&core.SeatInterface, nil}},
+		{Name: "resize", Signature: "ouu", Types: []*wlx.InterfaceDesc{&core.SeatInterface, nil, nil}},
+		{Name: "set_max_size", Signature: "ii", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "set_min_size", Signature: "ii", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "set_maximized", Signature: ""},
+		{Name: "unset_maximized", Signature: ""},
+		{Name: "set_fullscreen", Signature: "?o", Types: []*wlx.InterfaceDesc{&core.OutputInterface}},
+		{Name: "unset_fullscreen", Signature: ""},
+		{Name: "set_minimized", Signature: ""},
 	}
 	ToplevelInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "configure",
-			Signature:  "iia",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt, wlx.ArgArray},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "close",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "configure_bounds",
-			Signature:  "4ii",
-			Types:      []*wlx.InterfaceDesc{nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt},
-			Since:      4,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "wm_capabilities",
-			Signature:  "5a",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgArray},
-			Since:      5,
-			NewIDIndex: -1,
-		},
+		{Name: "configure", Signature: "iia", Types: []*wlx.InterfaceDesc{nil, nil, nil}},
+		{Name: "close", Signature: ""},
+		{Name: "configure_bounds", Signature: "4ii", Types: []*wlx.InterfaceDesc{nil, nil}},
+		{Name: "wm_capabilities", Signature: "5a", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	PopupInterface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "grab",
-			Signature:  "ou",
-			Types:      []*wlx.InterfaceDesc{&core.SeatInterface, nil},
-			Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgUint},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "reposition",
-			Signature:  "3ou",
-			Types:      []*wlx.InterfaceDesc{&PositionerInterface, nil},
-			Args:       []wlx.ArgKind{wlx.ArgObject, wlx.ArgUint},
-			Since:      3,
-			NewIDIndex: -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "grab", Signature: "ou", Types: []*wlx.InterfaceDesc{&core.SeatInterface, nil}},
+		{Name: "reposition", Signature: "3ou", Types: []*wlx.InterfaceDesc{&PositionerInterface, nil}},
 	}
 	PopupInterface.Events = []wlx.MsgDesc{
-		{
-			Name:       "configure",
-			Signature:  "iiii",
-			Types:      []*wlx.InterfaceDesc{nil, nil, nil, nil},
-			Args:       []wlx.ArgKind{wlx.ArgInt, wlx.ArgInt, wlx.ArgInt, wlx.ArgInt},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "popup_done",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "repositioned",
-			Signature:  "3u",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgUint},
-			Since:      3,
-			NewIDIndex: -1,
-		},
+		{Name: "configure", Signature: "iiii", Types: []*wlx.InterfaceDesc{nil, nil, nil, nil}},
+		{Name: "popup_done", Signature: ""},
+		{Name: "repositioned", Signature: "3u", Types: []*wlx.InterfaceDesc{nil}},
 	}
 	ActivationV1Interface.Requests = []wlx.MsgDesc{
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
-		{
-			Name:       "get_activation_token",
-			Signature:  "n",
-			Types:      []*wlx.InterfaceDesc{&ActivationTokenV1Interface},
-			Args:       []wlx.ArgKind{wlx.ArgNewID},
-			Since:      1,
-			NewIDIndex: 0,
-		},
-		{
-			Name:       "activate",
-			Signature:  "so",
-			Types:      []*wlx.InterfaceDesc{nil, &core.SurfaceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgString, wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "destroy", Signature: "", IsDestructor: true},
+		{Name: "get_activation_token", Signature: "n", Types: []*wlx.InterfaceDesc{&ActivationTokenV1Interface}},
+		{Name: "activate", Signature: "so", Types: []*wlx.InterfaceDesc{nil, &core.SurfaceInterface}},
 	}
 	ActivationTokenV1Interface.Requests = []wlx.MsgDesc{
-		{
-			Name:       "set_serial",
-			Signature:  "uo",
-			Types:      []*wlx.InterfaceDesc{nil, &core.SeatInterface},
-			Args:       []wlx.ArgKind{wlx.ArgUint, wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_app_id",
-			Signature:  "s",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgString},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "set_surface",
-			Signature:  "o",
-			Types:      []*wlx.InterfaceDesc{&core.SurfaceInterface},
-			Args:       []wlx.ArgKind{wlx.ArgObject},
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:       "commit",
-			Signature:  "",
-			Since:      1,
-			NewIDIndex: -1,
-		},
-		{
-			Name:         "destroy",
-			Signature:    "",
-			Since:        1,
-			IsDestructor: true,
-			NewIDIndex:   -1,
-		},
+		{Name: "set_serial", Signature: "uo", Types: []*wlx.InterfaceDesc{nil, &core.SeatInterface}},
+		{Name: "set_app_id", Signature: "s", Types: []*wlx.InterfaceDesc{nil}},
+		{Name: "set_surface", Signature: "o", Types: []*wlx.InterfaceDesc{&core.SurfaceInterface}},
+		{Name: "commit", Signature: ""},
+		{Name: "destroy", Signature: "", IsDestructor: true},
 	}
 	ActivationTokenV1Interface.Events = []wlx.MsgDesc{
-		{
-			Name:       "done",
-			Signature:  "s",
-			Types:      []*wlx.InterfaceDesc{nil},
-			Args:       []wlx.ArgKind{wlx.ArgString},
-			Since:      1,
-			NewIDIndex: -1,
-		},
+		{Name: "done", Signature: "s", Types: []*wlx.InterfaceDesc{nil}},
 	}
 }
 
@@ -499,13 +141,13 @@ type WmBase struct {
 func WmBaseFromObject(o wlx.Object) WmBase { return WmBase{Object: o} }
 
 func (p WmBase) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p WmBase) CreatePositioner() (Positioner, error) {
 	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(1, &PositionerInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(1, &PositionerInterface, p.Version(), args[:])
 	if err != nil {
 		return Positioner{}, err
 	}
@@ -514,7 +156,7 @@ func (p WmBase) CreatePositioner() (Positioner, error) {
 
 func (p WmBase) GetXdgSurface(surface core.Surface) (Surface, error) {
 	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(surface.Object)}
-	obj, err := p.Marshal(2, &SurfaceInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(2, &SurfaceInterface, p.Version(), args[:])
 	if err != nil {
 		return Surface{}, err
 	}
@@ -523,7 +165,7 @@ func (p WmBase) GetXdgSurface(surface core.Surface) (Surface, error) {
 
 func (p WmBase) Pong(serial uint32) error {
 	args := [1]wlx.Arg{wlx.UintArg(serial)}
-	_, err := p.Marshal(3, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(3, nil, 0, args[:])
 	return err
 }
 
@@ -538,8 +180,6 @@ func (p WmBase) SetListener(l WmBaseListener) {
 			if l.Ping != nil {
 				l.Ping(args[0].Uint())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -589,60 +229,60 @@ type Positioner struct {
 func PositionerFromObject(o wlx.Object) Positioner { return Positioner{Object: o} }
 
 func (p Positioner) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p Positioner) SetSize(width int32, height int32) error {
 	args := [2]wlx.Arg{wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(1, nil, 0, args[:])
 	return err
 }
 
 func (p Positioner) SetAnchorRect(x int32, y int32, width int32, height int32) error {
 	args := [4]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y), wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(2, nil, 0, args[:])
 	return err
 }
 
 func (p Positioner) SetAnchor(anchor uint32) error {
 	args := [1]wlx.Arg{wlx.UintArg(anchor)}
-	_, err := p.Marshal(3, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(3, nil, 0, args[:])
 	return err
 }
 
 func (p Positioner) SetGravity(gravity uint32) error {
 	args := [1]wlx.Arg{wlx.UintArg(gravity)}
-	_, err := p.Marshal(4, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(4, nil, 0, args[:])
 	return err
 }
 
 func (p Positioner) SetConstraintAdjustment(constraintAdjustment uint32) error {
 	args := [1]wlx.Arg{wlx.UintArg(constraintAdjustment)}
-	_, err := p.Marshal(5, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(5, nil, 0, args[:])
 	return err
 }
 
 func (p Positioner) SetOffset(x int32, y int32) error {
 	args := [2]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y)}
-	_, err := p.Marshal(6, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(6, nil, 0, args[:])
 	return err
 }
 
 func (p Positioner) SetReactive() error {
-	_, err := p.Marshal(7, nil, 0, wlx.MarshalFlags(0), nil)
+	_, err := p.Marshal(7, nil, 0, nil)
 	return err
 }
 
 func (p Positioner) SetParentSize(parentWidth int32, parentHeight int32) error {
 	args := [2]wlx.Arg{wlx.IntArg(parentWidth), wlx.IntArg(parentHeight)}
-	_, err := p.Marshal(8, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(8, nil, 0, args[:])
 	return err
 }
 
 func (p Positioner) SetParentConfigure(serial uint32) error {
 	args := [1]wlx.Arg{wlx.UintArg(serial)}
-	_, err := p.Marshal(9, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(9, nil, 0, args[:])
 	return err
 }
 
@@ -662,13 +302,13 @@ type Surface struct {
 func SurfaceFromObject(o wlx.Object) Surface { return Surface{Object: o} }
 
 func (p Surface) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p Surface) GetToplevel() (Toplevel, error) {
 	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(1, &ToplevelInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(1, &ToplevelInterface, p.Version(), args[:])
 	if err != nil {
 		return Toplevel{}, err
 	}
@@ -677,7 +317,7 @@ func (p Surface) GetToplevel() (Toplevel, error) {
 
 func (p Surface) GetPopup(parent Surface, positioner Positioner) (Popup, error) {
 	args := [3]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(parent.Object), wlx.ObjectArg(positioner.Object)}
-	obj, err := p.Marshal(2, &PopupInterface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(2, &PopupInterface, p.Version(), args[:])
 	if err != nil {
 		return Popup{}, err
 	}
@@ -686,13 +326,13 @@ func (p Surface) GetPopup(parent Surface, positioner Positioner) (Popup, error) 
 
 func (p Surface) SetWindowGeometry(x int32, y int32, width int32, height int32) error {
 	args := [4]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y), wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(3, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(3, nil, 0, args[:])
 	return err
 }
 
 func (p Surface) AckConfigure(serial uint32) error {
 	args := [1]wlx.Arg{wlx.UintArg(serial)}
-	_, err := p.Marshal(4, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(4, nil, 0, args[:])
 	return err
 }
 
@@ -707,8 +347,6 @@ func (p Surface) SetListener(l SurfaceListener) {
 			if l.Configure != nil {
 				l.Configure(args[0].Uint())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -761,81 +399,81 @@ type Toplevel struct {
 func ToplevelFromObject(o wlx.Object) Toplevel { return Toplevel{Object: o} }
 
 func (p Toplevel) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p Toplevel) SetParent(parent Toplevel) error {
 	args := [1]wlx.Arg{wlx.ObjectArg(parent.Object)}
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(1, nil, 0, args[:])
 	return err
 }
 
 func (p Toplevel) SetTitle(title string) error {
 	args := [1]wlx.Arg{wlx.StringArg(title)}
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(2, nil, 0, args[:])
 	return err
 }
 
 func (p Toplevel) SetAppId(appId string) error {
 	args := [1]wlx.Arg{wlx.StringArg(appId)}
-	_, err := p.Marshal(3, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(3, nil, 0, args[:])
 	return err
 }
 
 func (p Toplevel) ShowWindowMenu(seat core.Seat, serial uint32, x int32, y int32) error {
 	args := [4]wlx.Arg{wlx.ObjectArg(seat.Object), wlx.UintArg(serial), wlx.IntArg(x), wlx.IntArg(y)}
-	_, err := p.Marshal(4, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(4, nil, 0, args[:])
 	return err
 }
 
 func (p Toplevel) Move(seat core.Seat, serial uint32) error {
 	args := [2]wlx.Arg{wlx.ObjectArg(seat.Object), wlx.UintArg(serial)}
-	_, err := p.Marshal(5, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(5, nil, 0, args[:])
 	return err
 }
 
 func (p Toplevel) Resize(seat core.Seat, serial uint32, edges uint32) error {
 	args := [3]wlx.Arg{wlx.ObjectArg(seat.Object), wlx.UintArg(serial), wlx.UintArg(edges)}
-	_, err := p.Marshal(6, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(6, nil, 0, args[:])
 	return err
 }
 
 func (p Toplevel) SetMaxSize(width int32, height int32) error {
 	args := [2]wlx.Arg{wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(7, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(7, nil, 0, args[:])
 	return err
 }
 
 func (p Toplevel) SetMinSize(width int32, height int32) error {
 	args := [2]wlx.Arg{wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(8, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(8, nil, 0, args[:])
 	return err
 }
 
 func (p Toplevel) SetMaximized() error {
-	_, err := p.Marshal(9, nil, 0, wlx.MarshalFlags(0), nil)
+	_, err := p.Marshal(9, nil, 0, nil)
 	return err
 }
 
 func (p Toplevel) UnsetMaximized() error {
-	_, err := p.Marshal(10, nil, 0, wlx.MarshalFlags(0), nil)
+	_, err := p.Marshal(10, nil, 0, nil)
 	return err
 }
 
 func (p Toplevel) SetFullscreen(output core.Output) error {
 	args := [1]wlx.Arg{wlx.ObjectArg(output.Object)}
-	_, err := p.Marshal(11, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(11, nil, 0, args[:])
 	return err
 }
 
 func (p Toplevel) UnsetFullscreen() error {
-	_, err := p.Marshal(12, nil, 0, wlx.MarshalFlags(0), nil)
+	_, err := p.Marshal(12, nil, 0, nil)
 	return err
 }
 
 func (p Toplevel) SetMinimized() error {
-	_, err := p.Marshal(13, nil, 0, wlx.MarshalFlags(0), nil)
+	_, err := p.Marshal(13, nil, 0, nil)
 	return err
 }
 
@@ -865,8 +503,6 @@ func (p Toplevel) SetListener(l ToplevelListener) {
 			if l.WmCapabilities != nil {
 				l.WmCapabilities(args[0].Bytes)
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -882,19 +518,19 @@ type Popup struct {
 func PopupFromObject(o wlx.Object) Popup { return Popup{Object: o} }
 
 func (p Popup) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p Popup) Grab(seat core.Seat, serial uint32) error {
 	args := [2]wlx.Arg{wlx.ObjectArg(seat.Object), wlx.UintArg(serial)}
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(1, nil, 0, args[:])
 	return err
 }
 
 func (p Popup) Reposition(positioner Positioner, token uint32) error {
 	args := [2]wlx.Arg{wlx.ObjectArg(positioner.Object), wlx.UintArg(token)}
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(2, nil, 0, args[:])
 	return err
 }
 
@@ -919,8 +555,6 @@ func (p Popup) SetListener(l PopupListener) {
 			if l.Repositioned != nil {
 				l.Repositioned(args[0].Uint())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
@@ -932,13 +566,13 @@ type ActivationV1 struct {
 func ActivationV1FromObject(o wlx.Object) ActivationV1 { return ActivationV1{Object: o} }
 
 func (p ActivationV1) Destroy() error {
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(0, nil, 0, nil)
 	return err
 }
 
 func (p ActivationV1) GetActivationToken() (ActivationTokenV1, error) {
 	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(1, &ActivationTokenV1Interface, p.Version(), wlx.MarshalFlags(0), args[:])
+	obj, err := p.Marshal(1, &ActivationTokenV1Interface, p.Version(), args[:])
 	if err != nil {
 		return ActivationTokenV1{}, err
 	}
@@ -947,7 +581,7 @@ func (p ActivationV1) GetActivationToken() (ActivationTokenV1, error) {
 
 func (p ActivationV1) Activate(token string, surface core.Surface) error {
 	args := [2]wlx.Arg{wlx.StringArg(token), wlx.ObjectArg(surface.Object)}
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(2, nil, 0, args[:])
 	return err
 }
 
@@ -963,29 +597,29 @@ func ActivationTokenV1FromObject(o wlx.Object) ActivationTokenV1 { return Activa
 
 func (p ActivationTokenV1) SetSerial(serial uint32, seat core.Seat) error {
 	args := [2]wlx.Arg{wlx.UintArg(serial), wlx.ObjectArg(seat.Object)}
-	_, err := p.Marshal(0, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(0, nil, 0, args[:])
 	return err
 }
 
 func (p ActivationTokenV1) SetAppId(appId string) error {
 	args := [1]wlx.Arg{wlx.StringArg(appId)}
-	_, err := p.Marshal(1, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(1, nil, 0, args[:])
 	return err
 }
 
 func (p ActivationTokenV1) SetSurface(surface core.Surface) error {
 	args := [1]wlx.Arg{wlx.ObjectArg(surface.Object)}
-	_, err := p.Marshal(2, nil, 0, wlx.MarshalFlags(0), args[:])
+	_, err := p.Marshal(2, nil, 0, args[:])
 	return err
 }
 
 func (p ActivationTokenV1) Commit() error {
-	_, err := p.Marshal(3, nil, 0, wlx.MarshalFlags(0), nil)
+	_, err := p.Marshal(3, nil, 0, nil)
 	return err
 }
 
 func (p ActivationTokenV1) Destroy() error {
-	_, err := p.Marshal(4, nil, 0, wlx.MarshalDestroy, nil)
+	_, err := p.Marshal(4, nil, 0, nil)
 	return err
 }
 
@@ -1000,8 +634,6 @@ func (p ActivationTokenV1) SetListener(l ActivationTokenV1Listener) {
 			if l.Done != nil {
 				l.Done(args[0].String())
 			}
-		default:
-			wlx.CloseArgFDs(args)
 		}
 	})
 }
