@@ -112,6 +112,13 @@ func TestSignaturesMatchWaylandScanner(t *testing.T) {
 			},
 		},
 		{
+			xmlPath: filepath.Join(protoDir, "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml"),
+			ifaces: []*wlx.InterfaceDesc{
+				&xdg.DecorationManagerV1Interface,
+				&xdg.ToplevelDecorationV1Interface,
+			},
+		},
+		{
 			xmlPath: filepath.Join(protoDir, "stable/linux-dmabuf/linux-dmabuf-v1.xml"),
 			ifaces: []*wlx.InterfaceDesc{
 				&wp.LinuxDmabufV1Interface,
@@ -125,6 +132,22 @@ func TestSignaturesMatchWaylandScanner(t *testing.T) {
 				&wp.LinuxDrmSyncobjManagerV1Interface,
 				&wp.LinuxDrmSyncobjTimelineV1Interface,
 				&wp.LinuxDrmSyncobjSurfaceV1Interface,
+			},
+		},
+		{
+			xmlPath: filepath.Join(protoDir, "stable/presentation-time/presentation-time.xml"),
+			ifaces: []*wlx.InterfaceDesc{
+				&wp.PresentationInterface,
+				&wp.PresentationFeedbackInterface,
+			},
+		},
+		{
+			xmlPath: filepath.Join(protoDir, "staging/ext-data-control/ext-data-control-v1.xml"),
+			ifaces: []*wlx.InterfaceDesc{
+				&wp.DataControlManagerV1Interface,
+				&wp.DataControlDeviceV1Interface,
+				&wp.DataControlSourceV1Interface,
+				&wp.DataControlOfferV1Interface,
 			},
 		},
 		{
