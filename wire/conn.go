@@ -26,6 +26,8 @@ const (
 	maxFDsPerSendmsg = 64
 	recvFDBufCap     = 64
 	recvByteBufSize  = 16 * 1024
+	// Matches libwayland's WL_CLOSURE_MAX_ARGS.
+	maxClosureArgs = 20
 )
 
 func init() {
@@ -329,8 +331,14 @@ func (c *Conn) Flush() error {
 		if fdCount > 0 {
 			oob = unix.UnixRights(c.outFDs[:fdCount]...)
 		}
+		// If more FDs remain than fit in one sendmsg, send only 1 byte with
+		// this batch so remaining FDs still have payload bytes to ride on.
+		sendBytes := c.outBytes
+		if len(c.outFDs) > maxFDsPerSendmsg && len(sendBytes) > 1 {
+			sendBytes = sendBytes[:1]
+		}
 
-		n, err := unix.SendmsgN(c.fd, c.outBytes, oob, nil, unix.MSG_NOSIGNAL|unix.MSG_DONTWAIT)
+		n, err := unix.SendmsgN(c.fd, sendBytes, oob, nil, unix.MSG_NOSIGNAL|unix.MSG_DONTWAIT)
 		if err != nil {
 			if errors.Is(err, unix.EINTR) {
 				continue
@@ -383,7 +391,9 @@ func (c *Conn) hasCompleteMessageLocked() bool {
 	}
 	word1 := binary.LittleEndian.Uint32(c.inBytes[c.inOff+4 : c.inOff+8])
 	size := int(word1 >> 16)
-	return size >= headerSize && avail >= size
+	// Treat malformed headers as ready so DispatchPending immediately surfaces
+	// the framing error instead of letting callers block in poll().
+	return size < headerSize || size%4 != 0 || avail >= size
 }
 
 func (c *Conn) PrepareRead() (bool, error) {
@@ -481,7 +491,7 @@ func (c *Conn) DispatchPending() error {
 			handler wlx.EventHandler
 			msgSig  string
 			opcode  uint16
-			argsBuf [16]wlx.Arg
+			argsBuf [maxClosureArgs]wlx.Arg
 			nArgs   int
 		)
 

@@ -6,6 +6,7 @@ package shm
 
 import (
 	"fmt"
+	"math"
 	"sync"
 
 	"github.com/ekesti/wlx/proto/core"
@@ -22,7 +23,7 @@ type Pool struct {
 // NewPool allocates an anonymous memfd of size bytes, mmaps it read/write,
 // and creates a Wayland wl_shm_pool on shm.
 func NewPool(shm core.Shm, size int) (*Pool, error) {
-	if size <= 0 {
+	if size <= 0 || size > math.MaxInt32 {
 		return nil, fmt.Errorf("wlx/shm: invalid pool size %d", size)
 	}
 	fd, err := unix.MemfdCreate("wlx-shm", unix.MFD_CLOEXEC)
@@ -58,6 +59,9 @@ func (p *Pool) Size() int { return len(p.mem) }
 func (p *Pool) Resize(newSize int) error {
 	if newSize <= len(p.mem) {
 		return nil
+	}
+	if newSize > math.MaxInt32 {
+		return fmt.Errorf("wlx/shm: pool size %d exceeds int32", newSize)
 	}
 	if err := unix.Ftruncate(p.fd, int64(newSize)); err != nil {
 		return fmt.Errorf("wlx/shm: ftruncate(%d): %w", newSize, err)
@@ -108,9 +112,10 @@ type Buffer struct {
 	Stride int32
 	Format uint32
 
-	pool    *Pool
-	busy    bool
-	retired bool
+	pool      *Pool
+	busy      bool
+	retired   bool
+	destroyed bool
 }
 
 // Pixels returns the writable pixel slice for this buffer.
@@ -186,8 +191,13 @@ func (r *Ring) Acquire(width, height int32, format uint32) (*Buffer, error) {
 		return nil, nil
 	}
 
-	stride := width * 4
-	size := int(stride) * int(height)
+	stride64 := int64(width) * 4
+	size64 := stride64 * int64(height)
+	if stride64 > math.MaxInt32 || size64 <= 0 || size64 > math.MaxInt32 {
+		return nil, fmt.Errorf("wlx/shm: dimensions %dx%d overflow wl_shm_pool size", width, height)
+	}
+	stride := int32(stride64)
+	size := int(size64)
 	pool, err := NewPool(r.shm, size)
 	if err != nil {
 		return nil, err
@@ -225,7 +235,7 @@ func (r *Ring) MarkCommitted(b *Buffer) {
 func (r *Ring) onRelease(b *Buffer) {
 	r.mu.Lock()
 	b.busy = false
-	if b.retired {
+	if b.retired && !b.destroyed {
 		for i, s := range r.slots {
 			if s == b {
 				r.slots = append(r.slots[:i], r.slots[i+1:]...)
@@ -242,14 +252,17 @@ func (r *Ring) Close() {
 	r.mu.Lock()
 	slots := r.slots
 	r.slots = nil
-	r.mu.Unlock()
-
 	for _, b := range slots {
 		destroyBufferLocked(b)
 	}
+	r.mu.Unlock()
 }
 
 func destroyBufferLocked(b *Buffer) {
+	if b.destroyed {
+		return
+	}
+	b.destroyed = true
 	if !b.WL.IsZero() {
 		_ = b.WL.Destroy()
 		b.WL = core.Buffer{}

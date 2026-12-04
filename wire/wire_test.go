@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -331,6 +332,108 @@ func TestWireProtocolError(t *testing.T) {
 	}
 	if pe.Interface != "wl_display" || pe.Code != core.DisplayErrorInvalidMethod || pe.Message != "bad opcode" {
 		t.Fatalf("unexpected ProtocolError: %+v", pe)
+	}
+}
+
+func TestWireFlushMoreThan64FDs(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	serverFD := fds[1]
+	defer unix.Close(serverFD)
+
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		t.Fatalf("ConnectFD: %v", err)
+	}
+	defer conn.Close()
+
+	disp := core.DisplayFromObject(conn.Display())
+	reg, _ := disp.GetRegistry()
+	shmObj, _ := reg.Bind(1, &core.ShmInterface, 1)
+	shm := core.ShmFromObject(shmObj)
+
+	const count = 80
+	for i := 0; i < count; i++ {
+		fd := makeMemFD(t, fmt.Sprintf("FD-%02d", i))
+		if _, err := shm.CreatePool(fd, 5); err != nil {
+			_ = unix.Close(fd)
+			t.Fatalf("CreatePool[%d]: %v", i, err)
+		}
+		_ = unix.Close(fd)
+	}
+
+	// Flush on a goroutine in case socket buffer fills while server drains.
+	flushErr := make(chan error, 1)
+	go func() { flushErr <- conn.Flush() }()
+
+	var gotFDs []int
+	buf := make([]byte, 4096)
+	oob := make([]byte, unix.CmsgSpace(128*4))
+	for len(gotFDs) < count {
+		n, oobn, _, _, rerr := unix.Recvmsg(serverFD, buf, oob, unix.MSG_CMSG_CLOEXEC)
+		if rerr != nil {
+			t.Fatalf("server recvmsg: %v", rerr)
+		}
+		if oobn > 0 {
+			scms, _ := unix.ParseSocketControlMessage(oob[:oobn])
+			for _, scm := range scms {
+				if r, perr := unix.ParseUnixRights(&scm); perr == nil {
+					gotFDs = append(gotFDs, r...)
+				}
+			}
+		}
+		if n == 0 && oobn == 0 {
+			break
+		}
+	}
+	if err := <-flushErr; err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if len(gotFDs) != count {
+		t.Fatalf("server received %d FDs, want %d", len(gotFDs), count)
+	}
+	for i, fd := range gotFDs {
+		want := fmt.Sprintf("FD-%02d", i)
+		if got := readAllAndClose(t, fd); got != want {
+			t.Fatalf("FD[%d] = %q, want %q", i, got, want)
+		}
+	}
+}
+
+func TestWireMalformedHeaderNotBlockedByPrepareRead(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	serverFD := fds[1]
+	defer unix.Close(serverFD)
+
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		t.Fatalf("ConnectFD: %v", err)
+	}
+	defer conn.Close()
+
+	// Send an 8-byte header declaring invalid message size 4 (< headerSize).
+	var bad [8]byte
+	binary.LittleEndian.PutUint32(bad[0:4], 1)
+	binary.LittleEndian.PutUint32(bad[4:8], (4<<16)|0)
+	sendRaw(t, serverFD, bad[:])
+
+	if err := conn.ReadEvents(); err != nil {
+		t.Fatalf("ReadEvents: %v", err)
+	}
+	ready, err := conn.PrepareRead()
+	if err != nil {
+		t.Fatalf("PrepareRead: %v", err)
+	}
+	if ready {
+		t.Fatalf("PrepareRead returned ready=true with malformed header queued; caller would hang in poll")
+	}
+	if err := conn.DispatchPending(); err == nil {
+		t.Fatalf("DispatchPending expected framing error for size=4 header, got nil")
 	}
 }
 

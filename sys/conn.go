@@ -6,16 +6,22 @@
 package sys
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/ekesti/wlx"
 	"golang.org/x/sys/unix"
 )
 
-const wlMarshalFlagDestroy = 1 << 0
+const (
+	wlMarshalFlagDestroy = 1 << 0
+	// Matches libwayland's WL_CLOSURE_MAX_ARGS.
+	maxClosureArgs = 20
+)
 
 func init() {
 	wlx.RegisterBackend(wlx.BackendSys, func(opts wlx.Options) (wlx.Transport, error) {
@@ -59,11 +65,11 @@ func wlDispatcherTrampoline(impl, target uintptr, opcode uint32, message, argsPt
 	}
 
 	msg := &iface.Events[opcode]
-	var decoded [16]wlx.Arg
+	var decoded [maxClosureArgs]wlx.Arg
 	nArgs := 0
 	if argsPtr != 0 {
 		sig := wlx.SkipSigSince(msg.Signature)
-		total := wlx.SigArgCount(msg.Signature)
+		total := min(wlx.SigArgCount(msg.Signature), maxClosureArgs)
 		if total > 0 {
 			rawArgs := unsafe.Slice((*uint64)(cptr(argsPtr)), total)
 			for i := 0; i < total; i++ {
@@ -135,26 +141,26 @@ func wlDispatcherTrampoline(impl, target uintptr, opcode uint32, message, argsPt
 		}
 	}
 
-	// wl_callback.done is a server-side destructor event; clean up local registry.
-	if iface.Name == "wl_callback" && opcode == 0 {
-		unregisterProxy(target)
-		wlProxyDestroy(target)
-	}
+	// wl_callback.done is a server-side destructor event: unregister before the
+	// handler (making any DestroyProxy call inside handler a safe no-op), then
+	// destroy the C proxy only after handler returns.
+	autoDestroy := iface.Name == "wl_callback" && opcode == 0 && unregisterProxy(target)
 
 	if handler != nil {
 		handler(uint16(opcode), decoded[:nArgs])
 	} else {
 		wlx.CloseEventFDs(msg.Signature, decoded[:nArgs])
 	}
+	if autoDestroy {
+		wlProxyDestroy(target)
+	}
 	return 0
 }
 
 // Conn is a libwayland-client connection implementing wlx.Transport and wlx.NativeHandles.
 type Conn struct {
-	mu      sync.Mutex
-	display uintptr
+	display atomic.Uintptr
 	fd      int
-	closed  bool
 }
 
 var (
@@ -178,7 +184,7 @@ func Connect(opts wlx.Options) (*Conn, error) {
 	if dpy == 0 {
 		return nil, fmt.Errorf("wlx/sys: wl_display_connect failed")
 	}
-	return &Conn{display: dpy, fd: int(wlDisplayGetFD(dpy))}, nil
+	return newConn(dpy), nil
 }
 
 // ConnectFD wraps an already-connected Unix stream socket via wl_display_connect_to_fd.
@@ -190,17 +196,23 @@ func ConnectFD(fd int) (*Conn, error) {
 	if dpy == 0 {
 		return nil, fmt.Errorf("wlx/sys: wl_display_connect_to_fd(%d) failed", fd)
 	}
-	return &Conn{display: dpy, fd: int(wlDisplayGetFD(dpy))}, nil
+	return newConn(dpy), nil
+}
+
+func newConn(dpy uintptr) *Conn {
+	c := &Conn{fd: int(wlDisplayGetFD(dpy))}
+	c.display.Store(dpy)
+	return c
 }
 
 func (c *Conn) BackendName() string { return "sys" }
 
 func (c *Conn) Display() wlx.Object {
-	return wlx.NewObject(c, &wlx.CoreDisplayDesc, 1, 1, c.display)
+	return wlx.NewObject(c, &wlx.CoreDisplayDesc, 1, 1, c.display.Load())
 }
 
 func (c *Conn) DisplayFD() int                    { return c.fd }
-func (c *Conn) RawDisplay() uintptr               { return c.display }
+func (c *Conn) RawDisplay() uintptr               { return c.display.Load() }
 func (c *Conn) RawSurface(obj wlx.Object) uintptr { return obj.RawPtr() }
 
 func (c *Conn) registerProxy(proxy uintptr, iface *wlx.InterfaceDesc, version uint32) {
@@ -214,14 +226,26 @@ func (c *Conn) registerProxy(proxy uintptr, iface *wlx.InterfaceDesc, version ui
 	wlProxyAddDispatcher(proxy, wlDispatcherCBAddr(), 0, 0)
 }
 
-func unregisterProxy(proxy uintptr) {
+func isLiveProxy(proxy uintptr) bool {
+	proxyMu.RLock()
+	_, ok := proxyMap[proxy]
+	proxyMu.RUnlock()
+	return ok
+}
+
+func unregisterProxy(proxy uintptr) bool {
 	proxyMu.Lock()
-	delete(proxyMap, proxy)
+	_, ok := proxyMap[proxy]
+	if ok {
+		delete(proxyMap, proxy)
+	}
 	proxyMu.Unlock()
+	return ok
 }
 
 func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDesc, newVersion uint32, args []wlx.Arg) (wlx.Object, error) {
-	if c.closed || c.display == 0 {
+	dpy := c.display.Load()
+	if dpy == 0 {
 		return wlx.Object{}, wlx.ErrDisconnected
 	}
 	proxy := obj.RawPtr()
@@ -235,9 +259,21 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 	}
 	msg := &iface.Requests[opcode]
 
-	var rawArgs [16]uint64
+	// Guard against C use-after-free / double-free when callers reuse a copied
+	// wlx.Object value after destroying it.
+	if proxy != dpy {
+		if msg.IsDestructor {
+			if !unregisterProxy(proxy) {
+				return wlx.Object{}, wlx.ErrDestroyed
+			}
+		} else if !isLiveProxy(proxy) {
+			return wlx.Object{}, wlx.ErrDestroyed
+		}
+	}
+
+	var rawArgs [maxClosureArgs]uint64
 	var keepBytes [][]byte
-	var arrBuf [4]cWLArray
+	var arrBuf [maxClosureArgs]cWLArray
 	arrIdx := 0
 
 	sig := wlx.SkipSigSince(msg.Signature)
@@ -248,6 +284,9 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 			break
 		}
 		sig = rest
+		if i >= maxClosureArgs {
+			return wlx.Object{}, fmt.Errorf("wlx/sys: %s exceeds %d args", msg.Name, maxClosureArgs)
+		}
 		if i >= len(args) {
 			return wlx.Object{}, fmt.Errorf("wlx/sys: %s missing arg %d", msg.Name, i)
 		}
@@ -290,7 +329,6 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 	var wlFlags uint32
 	if msg.IsDestructor {
 		wlFlags = wlMarshalFlagDestroy
-		unregisterProxy(proxy)
 	}
 
 	ver := newVersion
@@ -334,11 +372,12 @@ func (c *Conn) SetHandler(obj wlx.Object, fn wlx.EventHandler) {
 
 func (c *Conn) DestroyProxy(obj wlx.Object) {
 	proxy := obj.RawPtr()
-	if proxy == 0 || proxy == c.display {
+	if proxy == 0 || proxy == c.display.Load() {
 		return
 	}
-	unregisterProxy(proxy)
-	wlProxyDestroy(proxy)
+	if unregisterProxy(proxy) {
+		wlProxyDestroy(proxy)
+	}
 }
 
 func (c *Conn) checkRet(op string, ret int32) error {
@@ -352,61 +391,88 @@ func (c *Conn) checkRet(op string, ret int32) error {
 }
 
 func (c *Conn) Flush() error {
-	if c.closed || c.display == 0 {
-		return wlx.ErrDisconnected
+	for {
+		dpy := c.display.Load()
+		if dpy == 0 {
+			return wlx.ErrDisconnected
+		}
+		ret, errno := wlDisplayFlush(dpy)
+		if ret >= 0 {
+			return nil
+		}
+		e := unix.Errno(errno)
+		if e == unix.EINTR {
+			continue
+		}
+		if e == unix.EAGAIN || e == unix.EWOULDBLOCK {
+			pfd := []unix.PollFd{{Fd: int32(c.fd), Events: unix.POLLOUT}}
+			_, perr := unix.Poll(pfd, -1)
+			if perr != nil && !errors.Is(perr, unix.EINTR) {
+				return fmt.Errorf("wlx/sys: flush pollout: %w", perr)
+			}
+			continue
+		}
+		if err := c.Err(); err != nil {
+			return err
+		}
+		return fmt.Errorf("wlx/sys: wl_display_flush: %w", e)
 	}
-	return c.checkRet("wl_display_flush", wlDisplayFlush(c.display))
 }
 
 func (c *Conn) Roundtrip() error {
-	if c.closed || c.display == 0 {
+	dpy := c.display.Load()
+	if dpy == 0 {
 		return wlx.ErrDisconnected
 	}
-	return c.checkRet("wl_display_roundtrip", wlDisplayRoundtrip(c.display))
+	return c.checkRet("wl_display_roundtrip", wlDisplayRoundtrip(dpy))
 }
 
 func (c *Conn) PrepareRead() (bool, error) {
-	if c.closed || c.display == 0 {
+	dpy := c.display.Load()
+	if dpy == 0 {
 		return false, wlx.ErrDisconnected
 	}
-	if wlDisplayPrepareRead(c.display) == 0 {
+	if wlDisplayPrepareRead(dpy) == 0 {
 		return true, nil
 	}
 	return false, c.Err()
 }
 
 func (c *Conn) ReadEvents() error {
-	if c.closed || c.display == 0 {
+	dpy := c.display.Load()
+	if dpy == 0 {
 		return wlx.ErrDisconnected
 	}
-	return c.checkRet("wl_display_read_events", wlDisplayReadEvents(c.display))
+	return c.checkRet("wl_display_read_events", wlDisplayReadEvents(dpy))
 }
 
 func (c *Conn) CancelRead() {
-	if !c.closed && c.display != 0 {
-		wlDisplayCancelRead(c.display)
+	if dpy := c.display.Load(); dpy != 0 {
+		wlDisplayCancelRead(dpy)
 	}
 }
 
 func (c *Conn) DispatchPending() error {
-	if c.closed || c.display == 0 {
+	dpy := c.display.Load()
+	if dpy == 0 {
 		return wlx.ErrDisconnected
 	}
-	return c.checkRet("wl_display_dispatch_pending", wlDisplayDispatchPending(c.display))
+	return c.checkRet("wl_display_dispatch_pending", wlDisplayDispatchPending(dpy))
 }
 
 func (c *Conn) Err() error {
-	if c.closed || c.display == 0 {
+	dpy := c.display.Load()
+	if dpy == 0 {
 		return nil
 	}
-	errno := wlDisplayGetError(c.display)
+	errno := wlDisplayGetError(dpy)
 	if errno == 0 {
 		return nil
 	}
 	if unix.Errno(errno) == unix.EPROTO {
 		var ifacePtr uintptr
 		var objID uint32
-		code := wlDisplayGetProtocolError(c.display, &ifacePtr, &objID)
+		code := wlDisplayGetProtocolError(dpy, &ifacePtr, &objID)
 		var ifaceName string
 		if ifacePtr != 0 {
 			ifaceName = goString((*cWLInterface)(cptr(ifacePtr)).name)
@@ -422,15 +488,10 @@ func (c *Conn) Err() error {
 }
 
 func (c *Conn) Close() error {
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
+	dpy := c.display.Swap(0)
+	if dpy == 0 {
 		return nil
 	}
-	c.closed = true
-	dpy := c.display
-	c.display = 0
-	c.mu.Unlock()
 
 	var owned []uintptr
 	proxyMu.Lock()
@@ -445,9 +506,7 @@ func (c *Conn) Close() error {
 	for _, p := range owned {
 		wlProxyDestroy(p)
 	}
-	if dpy != 0 {
-		wlDisplayDisconnect(dpy)
-	}
+	wlDisplayDisconnect(dpy)
 	return nil
 }
 

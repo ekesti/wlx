@@ -12,6 +12,15 @@ import (
 	"unsafe"
 )
 
+var _c0_s [1]uintptr
+
+type _c0_f0 struct {
+	_      structs.HostLayout
+	fn, a0 uintptr
+	ret    int32
+	errno  uintptr
+}
+
 func init() {
 	wlDisplayConnect = func(name *byte) uintptr {
 		r := c0rt.GP1(uintptr(symDisplayConnect), uintptr(unsafe.Pointer(name)))
@@ -21,7 +30,6 @@ func init() {
 	wlDisplayConnectToFD = func(fd int32) uintptr { return c0rt.GP1(uintptr(symDisplayConnectToFD), uintptr(fd)) }
 	wlDisplayDisconnect = func(display uintptr) { c0rt.GP1(uintptr(symDisplayDisconnect), display) }
 	wlDisplayGetFD = func(display uintptr) int32 { return int32(c0rt.GP1(uintptr(symDisplayGetFD), display)) }
-	wlDisplayFlush = func(display uintptr) int32 { return int32(c0rt.GP1(uintptr(symDisplayFlush), display)) }
 	wlDisplayPrepareRead = func(display uintptr) int32 { return int32(c0rt.GP1(uintptr(symDisplayPrepareRead), display)) }
 	wlDisplayCancelRead = func(display uintptr) { c0rt.GP1(uintptr(symDisplayCancelRead), display) }
 	wlDisplayReadEvents = func(display uintptr) int32 { return int32(c0rt.GP1(uintptr(symDisplayReadEvents), display)) }
@@ -43,6 +51,10 @@ func init() {
 	}
 	wlProxyGetVersion = func(proxy uintptr) uint32 { return uint32(c0rt.GP1(uintptr(symProxyGetVersion), proxy)) }
 	wlProxyGetID = func(proxy uintptr) uint32 { return uint32(c0rt.GP1(uintptr(symProxyGetID), proxy)) }
+	wlDisplayFlush = func(display uintptr) (int32, uintptr) {
+		r := c0rt.Call(_c0_s[0], _c0_f0{fn: uintptr(symDisplayFlush), a0: display, errno: uintptr(symErrnoLoc)})
+		return r.ret, r.errno
+	}
 	wlDisplayRoundtrip = func(display uintptr) int32 { return int32(c0rt.ReenterGP1(uintptr(symDisplayRoundtrip), display)) }
 	wlDisplayDispatchPending = func(display uintptr) int32 {
 		return int32(c0rt.ReenterGP1(uintptr(symDisplayDispatchPending), display))

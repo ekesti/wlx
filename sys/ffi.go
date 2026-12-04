@@ -29,6 +29,7 @@ var (
 	symDisplayReadEvents       uintptr
 	symDisplayGetError         uintptr
 	symDisplayGetProtocolError uintptr
+	symErrnoLoc                uintptr
 	symProxyMarshalArrayFlags  uintptr
 	symProxyDestroy            uintptr
 	symProxyAddDispatcher      uintptr
@@ -48,8 +49,6 @@ var (
 	wlDisplayDisconnect func(display uintptr)
 	//c0:fn symDisplayGetFD
 	wlDisplayGetFD func(display uintptr) int32
-	//c0:fn symDisplayFlush
-	wlDisplayFlush func(display uintptr) int32
 	//c0:fn symDisplayPrepareRead
 	wlDisplayPrepareRead func(display uintptr) int32
 	//c0:fn symDisplayCancelRead
@@ -71,6 +70,9 @@ var (
 	//c0:fn symProxyGetID
 	wlProxyGetID func(proxy uintptr) uint32
 )
+
+//c0:fn symDisplayFlush noreenter errno=symErrnoLoc targets=linux/amd64,linux/arm64
+var wlDisplayFlush func(display uintptr) (int32, uintptr)
 
 // Re-entrant libwayland-client calls that synchronously invoke wlDispatcherTrampoline
 // back into Go on the same goroutine (must NOT use noreenter).
@@ -120,6 +122,7 @@ func ensureLibWayland() error {
 			{&symDisplayReadEvents, "wl_display_read_events"},
 			{&symDisplayGetError, "wl_display_get_error"},
 			{&symDisplayGetProtocolError, "wl_display_get_protocol_error"},
+			{&symErrnoLoc, "__errno_location"},
 			{&symProxyMarshalArrayFlags, "wl_proxy_marshal_array_flags"},
 			{&symProxyDestroy, "wl_proxy_destroy"},
 			{&symProxyAddDispatcher, "wl_proxy_add_dispatcher"},

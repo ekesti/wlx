@@ -4,6 +4,7 @@ package wlx_test
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"reflect"
 	"testing"
@@ -237,4 +238,82 @@ func TestDifferentialWireVsSys(t *testing.T) {
 
 	t.Logf("wire == sys differential oracle PASSED: %d globals, %d shm formats, %dB dmabuf table (%d tranches), sys RawDisplay=%#x RawSurface=%#x",
 		len(w.globals), len(w.shmFormats), len(w.dmabuf.tableBytes), w.dmabuf.tranches, s.rawDisplay, s.rawSurface)
+}
+
+func TestDestroyedObjectSafetyBothBackends(t *testing.T) {
+	if os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("WAYLAND_SOCKET") == "" {
+		t.Skip("no live Wayland display available")
+	}
+
+	for _, b := range []wlx.Backend{wlx.BackendWire, wlx.BackendSys} {
+		conn, err := wlx.Connect(wlx.Options{Backend: b})
+		if err != nil {
+			t.Fatalf("Connect(%v): %v", b, err)
+		}
+
+		disp := core.DisplayFromObject(conn.Display())
+		reg, err := disp.GetRegistry()
+		if err != nil {
+			_ = conn.Close()
+			t.Fatalf("[%s] GetRegistry: %v", conn.BackendName(), err)
+		}
+		var compName uint32
+		reg.SetListener(core.RegistryListener{
+			Global: func(name uint32, iface string, _ uint32) {
+				if iface == core.CompositorInterface.Name {
+					compName = name
+				}
+			},
+		})
+		if err := conn.Roundtrip(); err != nil {
+			_ = conn.Close()
+			t.Fatalf("[%s] Roundtrip: %v", conn.BackendName(), err)
+		}
+
+		compObj, err := reg.Bind(compName, &core.CompositorInterface, 4)
+		if err != nil {
+			_ = conn.Close()
+			t.Fatalf("[%s] Bind compositor: %v", conn.BackendName(), err)
+		}
+		surf, err := core.CompositorFromObject(compObj).CreateSurface()
+		if err != nil {
+			_ = conn.Close()
+			t.Fatalf("[%s] CreateSurface: %v", conn.BackendName(), err)
+		}
+
+		// Calling DestroyProxy inside wl_callback.done must be idempotent (no double-free on sys).
+		cb, err := disp.Sync()
+		if err != nil {
+			_ = conn.Close()
+			t.Fatalf("[%s] Sync: %v", conn.BackendName(), err)
+		}
+		cbFired := false
+		cb.SetListener(core.CallbackListener{
+			Done: func(uint32) {
+				cbFired = true
+				cb.DestroyProxy()
+			},
+		})
+		if err := conn.Roundtrip(); err != nil || !cbFired {
+			_ = conn.Close()
+			t.Fatalf("[%s] callback sync failed: fired=%v err=%v", conn.BackendName(), cbFired, err)
+		}
+
+		// Destroy surface once, then reuse the value copy: must return ErrDestroyed without crashing.
+		if err := surf.Destroy(); err != nil {
+			_ = conn.Close()
+			t.Fatalf("[%s] first Destroy: %v", conn.BackendName(), err)
+		}
+		if err := surf.Commit(); !errors.Is(err, wlx.ErrDestroyed) {
+			_ = conn.Close()
+			t.Fatalf("[%s] Commit after Destroy = %v, want ErrDestroyed", conn.BackendName(), err)
+		}
+		if err := surf.Destroy(); !errors.Is(err, wlx.ErrDestroyed) {
+			_ = conn.Close()
+			t.Fatalf("[%s] second Destroy = %v, want ErrDestroyed", conn.BackendName(), err)
+		}
+		surf.DestroyProxy() // must be a safe no-op
+
+		_ = conn.Close()
+	}
 }

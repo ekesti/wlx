@@ -109,3 +109,13 @@ func TestShmRingLiveWire(t *testing.T) {
 		t.Fatalf("final Roundtrip: %v", err)
 	}
 }
+
+func TestShmOverflowBounds(t *testing.T) {
+	if _, err := shm.NewPool(core.Shm{}, 1<<31); err == nil {
+		t.Fatalf("expected NewPool to reject size > MaxInt32")
+	}
+	ring := shm.NewRing(core.Shm{}, 2)
+	if _, err := ring.Acquire(1<<20, 1<<20, core.ShmFormatArgb8888); err == nil {
+		t.Fatalf("expected Ring.Acquire to reject overflowing dimensions")
+	}
+}

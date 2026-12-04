@@ -4,6 +4,30 @@
 
 #include "textflag.h"
 
+GLOBL ·_c0_s(SB), NOPTR|RODATA, $8
+DATA  ·_c0_s+0(SB)/8, $_c0_s0<>(SB)
+
+TEXT  _c0_s0<>(SB), NOSPLIT|NOFRAME, $0
+	SUB $32, RSP
+	STP (R29, R30), 16(RSP)
+	ADD $16, RSP, R29
+	MOVD R0, 0(RSP)
+	MOVD R0, R9
+	MOVD 8(R9), R0
+	MOVD 0(R9), R10
+	BL (R10)
+	MOVD 0(RSP), R9
+	MOVW R0, 16(R9)
+	MOVD 24(R9), R10
+	BL (R10)
+	MOVD 0(RSP), R9
+	MOVWU (R0), R10
+	MOVD R10, 24(R9)
+	LDP 16(RSP), (R29, R30)
+	ADD $32, RSP
+	MOVD $0, R0
+	RET
+
 GLOBL ·_c0_cb_wlDispatcherCB_abi0(SB), NOPTR|RODATA, $8
 DATA  ·_c0_cb_wlDispatcherCB_abi0(SB)/8, $_c0_cb_wlDispatcherCB<>(SB)
 TEXT  _c0_cb_wlDispatcherCB<>(SB), NOSPLIT|NOFRAME, $0

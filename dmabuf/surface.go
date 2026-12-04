@@ -34,6 +34,7 @@ func (sl *Slot) Busy() bool {
 // wp_linux_drm_syncobj_v1 explicit sync (when syncMgr and node are provided)
 // or DMA_BUF_IOCTL_*_SYNC_FILE + wl_buffer.release implicit sync fallback.
 type Surface struct {
+	mu        sync.Mutex
 	surf      core.Surface
 	dm        wp.LinuxDmabufV1
 	syncMgr   wp.LinuxDrmSyncobjManagerV1
@@ -161,6 +162,9 @@ func (s *Surface) AcquireWaitSyncFile(sl *Slot, timeoutNsec int64) (int, bool, e
 // finishes (-1 if already idle/CPU-synchronized). Caller retains ownership of
 // acquireSyncFileFD and should close it after Present returns.
 func (s *Surface) Present(sl *Slot, width, height int32, acquireSyncFileFD int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	sl.mu.Lock()
 	defer sl.mu.Unlock()
 
@@ -168,15 +172,10 @@ func (s *Surface) Present(sl *Slot, width, height int32, acquireSyncFileFD int) 
 		return fmt.Errorf("wlx/dmabuf: slot destroyed")
 	}
 
-	if err := s.surf.Attach(sl.WL, 0, 0); err != nil {
-		return err
-	}
-	if err := s.surf.DamageBuffer(0, 0, width, height); err != nil {
-		return err
-	}
-
+	// Execute all fallible kernel sync ioctls BEFORE queuing any Wayland
+	// requests so a sync failure leaves the surface with zero partial state.
+	var acqPt, relPt uint64
 	if s.explicit {
-		var acqPt uint64
 		var err error
 		if acquireSyncFileFD >= 0 {
 			acqPt, err = s.acquireTL.AttachSyncFile(acquireSyncFileFD)
@@ -189,7 +188,20 @@ func (s *Surface) Present(sl *Slot, width, height int32, acquireSyncFileFD int) 
 				return err
 			}
 		}
-		relPt := sl.releaseTL.NextPoint()
+		relPt = sl.releaseTL.NextPoint()
+	} else if acquireSyncFileFD >= 0 {
+		if err := ImportDMABufSyncFile(sl.primaryFD, acquireSyncFileFD, SyncWrite); err != nil {
+			return err
+		}
+	}
+
+	if err := s.surf.Attach(sl.WL, 0, 0); err != nil {
+		return err
+	}
+	if err := s.surf.DamageBuffer(0, 0, width, height); err != nil {
+		return err
+	}
+	if s.explicit {
 		if err := s.acquireTL.SetAcquirePoint(s.syncSurf, acqPt); err != nil {
 			return err
 		}
@@ -198,11 +210,6 @@ func (s *Surface) Present(sl *Slot, width, height int32, acquireSyncFileFD int) 
 		}
 		sl.pendingReleasePoint = relPt
 	} else {
-		if acquireSyncFileFD >= 0 {
-			if err := ImportDMABufSyncFile(sl.primaryFD, acquireSyncFileFD, SyncWrite); err != nil {
-				return err
-			}
-		}
 		sl.busy = true
 	}
 

@@ -134,6 +134,9 @@ func (c *Conn) decodeEventArgsLocked(parentVersion uint32, msg *wlx.MsgDesc, pay
 			break
 		}
 		sig = rest
+		if i >= len(dst) {
+			return fail(fmt.Errorf("wlx/wire: %s exceeds %d event args", msg.Name, len(dst)))
+		}
 		switch typ {
 		case 'i':
 			if off+4 > len(payload) {
