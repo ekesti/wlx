@@ -1,0 +1,261 @@
+//go:build linux
+
+// Package shm provides memfd-backed wl_shm_pool and multi-buffered wl_buffer
+// helpers for CPU/software rendering over either wlx/wire or wlx/sys.
+package shm
+
+import (
+	"fmt"
+	"sync"
+
+	"github.com/ekesti/wlx/proto/core"
+	"golang.org/x/sys/unix"
+)
+
+// Pool is a growable memfd-backed wl_shm_pool.
+type Pool struct {
+	fd   int
+	mem  []byte
+	pool core.ShmPool
+}
+
+// NewPool allocates an anonymous memfd of size bytes, mmaps it read/write,
+// and creates a Wayland wl_shm_pool on shm.
+func NewPool(shm core.Shm, size int) (*Pool, error) {
+	if size <= 0 {
+		return nil, fmt.Errorf("wlx/shm: invalid pool size %d", size)
+	}
+	fd, err := unix.MemfdCreate("wlx-shm", unix.MFD_CLOEXEC)
+	if err != nil {
+		return nil, fmt.Errorf("wlx/shm: memfd_create: %w", err)
+	}
+	if err := unix.Ftruncate(fd, int64(size)); err != nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("wlx/shm: ftruncate(%d): %w", size, err)
+	}
+	mem, err := unix.Mmap(fd, 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	if err != nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("wlx/shm: mmap(%d): %w", size, err)
+	}
+	wlPool, err := shm.CreatePool(fd, int32(size))
+	if err != nil {
+		_ = unix.Munmap(mem)
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("wlx/shm: wl_shm.create_pool: %w", err)
+	}
+	return &Pool{fd: fd, mem: mem, pool: wlPool}, nil
+}
+
+// Bytes returns the mapped backing memory of the pool.
+func (p *Pool) Bytes() []byte { return p.mem }
+
+// Size returns the current byte size of the pool.
+func (p *Pool) Size() int { return len(p.mem) }
+
+// Resize grows the pool to newSize bytes. Per Wayland spec, a wl_shm_pool can
+// only grow; calling Resize with newSize <= Size() is a no-op.
+func (p *Pool) Resize(newSize int) error {
+	if newSize <= len(p.mem) {
+		return nil
+	}
+	if err := unix.Ftruncate(p.fd, int64(newSize)); err != nil {
+		return fmt.Errorf("wlx/shm: ftruncate(%d): %w", newSize, err)
+	}
+	mem, err := unix.Mmap(p.fd, 0, newSize, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	if err != nil {
+		return fmt.Errorf("wlx/shm: remap(%d): %w", newSize, err)
+	}
+	_ = unix.Munmap(p.mem)
+	p.mem = mem
+	if err := p.pool.Resize(int32(newSize)); err != nil {
+		return fmt.Errorf("wlx/shm: wl_shm_pool.resize: %w", err)
+	}
+	return nil
+}
+
+// CreateBuffer creates a wl_buffer referencing a region of this pool.
+func (p *Pool) CreateBuffer(offset, width, height, stride int32, format uint32) (core.Buffer, error) {
+	return p.pool.CreateBuffer(offset, width, height, stride, format)
+}
+
+// Close destroys the wl_shm_pool, unmaps memory, and closes the memfd.
+func (p *Pool) Close() error {
+	if p == nil {
+		return nil
+	}
+	if !p.pool.IsZero() {
+		_ = p.pool.Destroy()
+		p.pool = core.ShmPool{}
+	}
+	if p.mem != nil {
+		_ = unix.Munmap(p.mem)
+		p.mem = nil
+	}
+	if p.fd >= 0 {
+		err := unix.Close(p.fd)
+		p.fd = -1
+		return err
+	}
+	return nil
+}
+
+// Buffer is a single reusable SHM frame owned by a Ring.
+type Buffer struct {
+	WL     core.Buffer
+	Width  int32
+	Height int32
+	Stride int32
+	Format uint32
+
+	pool    *Pool
+	busy    bool
+	retired bool
+}
+
+// Pixels returns the writable pixel slice for this buffer.
+func (b *Buffer) Pixels() []byte {
+	if b == nil || b.pool == nil {
+		return nil
+	}
+	n := int(b.Stride) * int(b.Height)
+	if n > len(b.pool.mem) {
+		return nil
+	}
+	return b.pool.mem[:n]
+}
+
+// Ring manages a small ring of SHM buffers with automatic wl_buffer.release
+// tracking and safe teardown across window resizes.
+type Ring struct {
+	mu       sync.Mutex
+	shm      core.Shm
+	maxSlots int
+	slots    []*Buffer
+}
+
+// NewRing creates an SHM buffer ring on shm. maxSlots defaults to 3 if <= 0.
+func NewRing(shm core.Shm, maxSlots int) *Ring {
+	if maxSlots <= 0 {
+		maxSlots = 3
+	}
+	return &Ring{shm: shm, maxSlots: maxSlots}
+}
+
+// Acquire returns an idle Buffer matching (width, height, format), creating one
+// up to maxSlots if needed. Returns nil if all slots are currently busy with the
+// compositor.
+//
+// After attaching and committing the returned Buffer to a wl_surface, call
+// MarkCommitted(buf) so the Ring tracks compositor ownership until wl_buffer.release.
+func (r *Ring) Acquire(width, height int32, format uint32) (*Buffer, error) {
+	if width <= 0 || height <= 0 {
+		return nil, fmt.Errorf("wlx/shm: invalid dimensions %dx%d", width, height)
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	// Retire buffers with mismatched geometry/format; destroy idle ones now.
+	kept := r.slots[:0]
+	for _, b := range r.slots {
+		if b.Width != width || b.Height != height || b.Format != format {
+			b.retired = true
+			if !b.busy {
+				destroyBufferLocked(b)
+				continue
+			}
+		}
+		kept = append(kept, b)
+	}
+	r.slots = kept
+
+	// Look for an idle matching buffer.
+	activeCount := 0
+	for _, b := range r.slots {
+		if b.retired {
+			continue
+		}
+		activeCount++
+		if !b.busy {
+			return b, nil
+		}
+	}
+
+	if activeCount >= r.maxSlots {
+		return nil, nil
+	}
+
+	stride := width * 4
+	size := int(stride) * int(height)
+	pool, err := NewPool(r.shm, size)
+	if err != nil {
+		return nil, err
+	}
+	wlBuf, err := pool.CreateBuffer(0, width, height, stride, format)
+	if err != nil {
+		_ = pool.Close()
+		return nil, err
+	}
+
+	b := &Buffer{
+		WL:     wlBuf,
+		Width:  width,
+		Height: height,
+		Stride: stride,
+		Format: format,
+		pool:   pool,
+	}
+	wlBuf.SetListener(core.BufferListener{
+		Release: func() {
+			r.onRelease(b)
+		},
+	})
+	r.slots = append(r.slots, b)
+	return b, nil
+}
+
+// MarkCommitted marks b as owned by the compositor until wl_buffer.release fires.
+func (r *Ring) MarkCommitted(b *Buffer) {
+	r.mu.Lock()
+	b.busy = true
+	r.mu.Unlock()
+}
+
+func (r *Ring) onRelease(b *Buffer) {
+	r.mu.Lock()
+	b.busy = false
+	if b.retired {
+		for i, s := range r.slots {
+			if s == b {
+				r.slots = append(r.slots[:i], r.slots[i+1:]...)
+				break
+			}
+		}
+		destroyBufferLocked(b)
+	}
+	r.mu.Unlock()
+}
+
+// Close destroys all buffers and pools owned by the Ring.
+func (r *Ring) Close() {
+	r.mu.Lock()
+	slots := r.slots
+	r.slots = nil
+	r.mu.Unlock()
+
+	for _, b := range slots {
+		destroyBufferLocked(b)
+	}
+}
+
+func destroyBufferLocked(b *Buffer) {
+	if !b.WL.IsZero() {
+		_ = b.WL.Destroy()
+		b.WL = core.Buffer{}
+	}
+	if b.pool != nil {
+		_ = b.pool.Close()
+		b.pool = nil
+	}
+}
