@@ -1,0 +1,26 @@
+# build
+/bin/
+/dist/
+/result*
+
+# go
+*.test
+*.out
+coverage.*
+/go.work
+/go.work.sum
+
+# native
+*.so
+*.dylib
+*.dll
+*.exe
+
+# local
+/.direnv/
+/.cache/
+/tmp/
+
+# editor and os
+.DS_Store
+*.sw[op]

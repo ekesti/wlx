@@ -1,0 +1,6 @@
+github.com/ebitengine/purego v0.11.1 h1:2zpWRSQNVKN4eKsKO9eM1ILDgWfYMY9GwqRmK6XeQ/0=
+github.com/ebitengine/purego v0.11.1/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
+github.com/ekesti/c0 v0.0.0-20261204145044-8bb5e5842c76 h1:yIo0Nvykq93/znE+ETs54hB3S58+oDvlLN888bdASCY=
+github.com/ekesti/c0 v0.0.0-20261204145044-8bb5e5842c76/go.mod h1:lzLO1Mt1igLJbDUwp9ZVXMvVZip/+e4DA9uyxnWry1Q=
+golang.org/x/sys v0.48.0 h1:bbX/i/6MgT9BVLM9RT1thmxL04yeTAhbEz4SyadbXoo=
+golang.org/x/sys v0.48.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
