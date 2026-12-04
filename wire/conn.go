@@ -667,7 +667,7 @@ func (c *Conn) DispatchPending() error {
 	for {
 		ev, ok, err := c.nextEvent(argsBuf[:])
 		if err != nil {
-			wlx.ReleaseArgs(argsBuf, 0)
+			wlx.ReleaseArgs(argsBuf, wlx.MaxClosureArgs)
 			return err
 		}
 		if !ok {

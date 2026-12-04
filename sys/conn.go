@@ -73,7 +73,7 @@ func wlDispatcherTrampoline(impl, target uintptr, opcode uint32, message, argsPt
 	// destroy the C proxy only after handler returns.
 	autoDestroy := msg.IsDestructor && unregisterProxy(target, entry.gen)
 
-	if argsPtr == 0 || msg.Signature == "" {
+	if argsPtr == 0 || wlx.SkipSigSince(msg.Signature) == "" {
 		if handler != nil {
 			handler(uint16(opcode), nil)
 		}
@@ -94,9 +94,6 @@ func wlDispatcherTrampoline(impl, target uintptr, opcode uint32, message, argsPt
 }
 
 func decodeCArgs(conn *Conn, parentVer uint32, msg *wlx.MsgDesc, argsPtr uintptr, dst []wlx.Arg) int {
-	if argsPtr == 0 {
-		return 0
-	}
 	total := min(wlx.SigArgCount(msg.Signature), len(dst))
 	if total == 0 {
 		return 0

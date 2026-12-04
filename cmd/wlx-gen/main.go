@@ -15,6 +15,8 @@ import (
 	"strings"
 )
 
+const maxClosureArgs = 20 // matches wlx.MaxClosureArgs
+
 type xmlProtocol struct {
 	Name       string         `xml:"name,attr"`
 	Interfaces []xmlInterface `xml:"interface"`
@@ -431,7 +433,7 @@ func writeRequestMethod(buf *bytes.Buffer, goName string, opcode int, req xmlMes
 	}
 
 	argsSlice := "nil"
-	pooled := len(argExprs) > 0 && len(argExprs) <= 20
+	pooled := len(argExprs) > 0 && len(argExprs) <= maxClosureArgs
 	if pooled {
 		buf.WriteString("\targs := wlx.AcquireArgs()\n")
 		for i, expr := range argExprs {
