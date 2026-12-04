@@ -214,18 +214,25 @@ func (c *Conn) lookupLocked(id uint32) *objEntry {
 	return e
 }
 
-// isLiveObjectLocked verifies that obj belongs to c and refers to a currently
+func (c *Conn) stateErrLocked() error {
+	if c.closed {
+		return wlx.ErrDisconnected
+	}
+	return c.fatalErr
+}
+
+// liveEntryLocked verifies that obj belongs to c and refers to a currently
 // live object with a matching generation token (catching stale copies even
 // after numeric Wayland IDs are recycled).
-func (c *Conn) isLiveObjectLocked(obj wlx.Object) bool {
+func (c *Conn) liveEntryLocked(obj wlx.Object) *objEntry {
 	if obj.Conn() != c {
-		return false
+		return nil
 	}
 	e := c.lookupLocked(obj.ID())
-	if e == nil || !e.alive {
-		return false
+	if e == nil || !e.alive || e.gen != obj.Gen() {
+		return nil
 	}
-	return e.gen == obj.Gen()
+	return e
 }
 
 func (c *Conn) allocClientIDLocked(iface *wlx.InterfaceDesc, version uint32) (uint32, uint64, error) {
@@ -291,17 +298,14 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.closed {
-		return wlx.Object{}, wlx.ErrDisconnected
-	}
-	if c.fatalErr != nil {
-		return wlx.Object{}, c.fatalErr
+	if err := c.stateErrLocked(); err != nil {
+		return wlx.Object{}, err
 	}
 
-	if !c.isLiveObjectLocked(obj) {
+	e := c.liveEntryLocked(obj)
+	if e == nil {
 		return wlx.Object{}, wlx.ErrDestroyed
 	}
-	e := c.lookupLocked(obj.ID())
 	iface := e.iface
 	if iface == nil || int(opcode) >= len(iface.Requests) {
 		name := "<nil>"
@@ -345,15 +349,15 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 func (c *Conn) SetHandler(obj wlx.Object, fn wlx.EventHandler) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.isLiveObjectLocked(obj) {
-		c.lookupLocked(obj.ID()).handler = fn
+	if e := c.liveEntryLocked(obj); e != nil {
+		e.handler = fn
 	}
 }
 
 func (c *Conn) DestroyProxy(obj wlx.Object) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.isLiveObjectLocked(obj) {
+	if c.liveEntryLocked(obj) != nil {
 		c.markZombieLocked(obj.ID())
 	}
 }
@@ -366,11 +370,8 @@ func (c *Conn) Flush() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.closed {
-		return wlx.ErrDisconnected
-	}
-	if c.fatalErr != nil {
-		return c.fatalErr
+	if err := c.stateErrLocked(); err != nil {
+		return err
 	}
 
 	var fdBatch [maxFDsPerSendmsg]int
@@ -415,11 +416,8 @@ func (c *Conn) Flush() error {
 					_ = c.ReadEvents()
 				}
 				c.mu.Lock()
-				if c.closed {
-					return wlx.ErrDisconnected
-				}
-				if c.fatalErr != nil {
-					return c.fatalErr
+				if err := c.stateErrLocked(); err != nil {
+					return err
 				}
 				if perr != nil && !errors.Is(perr, unix.EINTR) {
 					c.fatalErr = fmt.Errorf("wlx/wire: pollout: %w", perr)
@@ -474,11 +472,8 @@ func (c *Conn) hasCompleteMessageLocked() bool {
 func (c *Conn) PrepareRead() (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed {
-		return false, wlx.ErrDisconnected
-	}
-	if c.fatalErr != nil {
-		return false, c.fatalErr
+	if err := c.stateErrLocked(); err != nil {
+		return false, err
 	}
 	return !c.hasCompleteMessageLocked(), nil
 }
@@ -491,11 +486,8 @@ func (c *Conn) ReadEvents() error {
 	defer c.mu.Unlock()
 
 	for {
-		if c.closed {
-			return wlx.ErrDisconnected
-		}
-		if c.fatalErr != nil {
-			return c.fatalErr
+		if err := c.stateErrLocked(); err != nil {
+			return err
 		}
 
 		n, oobn, flags, _, err := unix.Recvmsg(c.fd, c.recvBuf[:], c.recvOOB, unix.MSG_CMSG_CLOEXEC|unix.MSG_DONTWAIT)
@@ -541,49 +533,40 @@ func (c *Conn) ReadEvents() error {
 	}
 }
 
-// DispatchPending dispatches all complete queued events without blocking on I/O.
-func (c *Conn) DispatchPending() error {
-	for {
-		var (
-			handler wlx.EventHandler
-			msgSig  string
-			opcode  uint16
-			argsBuf [maxClosureArgs]wlx.Arg
-			nArgs   int
-		)
+type pendingEvent struct {
+	handler wlx.EventHandler
+	sig     string
+	opcode  uint16
+	nArgs   int
+}
 
-		c.mu.Lock()
-		if c.closed {
-			c.mu.Unlock()
-			return wlx.ErrDisconnected
-		}
-		if c.fatalErr != nil {
-			err := c.fatalErr
-			c.mu.Unlock()
-			return err
+// nextEvent pops and decodes the next dispatchable user event from c.inBytes,
+// handling wl_display core events and zombie object draining inline under c.mu.
+func (c *Conn) nextEvent(argsDst []wlx.Arg) (pendingEvent, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer c.compactInLocked()
+
+	for {
+		if err := c.stateErrLocked(); err != nil {
+			return pendingEvent{}, false, err
 		}
 		avail := len(c.inBytes) - c.inOff
 		if avail < headerSize {
-			c.compactInLocked()
-			c.mu.Unlock()
-			return nil
+			return pendingEvent{}, false, nil
 		}
 
 		objID := binary.LittleEndian.Uint32(c.inBytes[c.inOff : c.inOff+4])
 		word1 := binary.LittleEndian.Uint32(c.inBytes[c.inOff+4 : c.inOff+8])
 		size := int(word1 >> 16)
-		opcode = uint16(word1 & 0xFFFF)
+		opcode := uint16(word1 & 0xFFFF)
 
 		if size < headerSize || size%4 != 0 {
 			c.fatalErr = fmt.Errorf("wlx/wire: invalid message size %d for object %d opcode %d", size, objID, opcode)
-			err := c.fatalErr
-			c.mu.Unlock()
-			return err
+			return pendingEvent{}, false, c.fatalErr
 		}
 		if avail < size {
-			c.compactInLocked()
-			c.mu.Unlock()
-			return nil
+			return pendingEvent{}, false, nil
 		}
 
 		payload := c.inBytes[c.inOff+headerSize : c.inOff+size]
@@ -593,20 +576,15 @@ func (c *Conn) DispatchPending() error {
 		if objID == displayObjectID {
 			if err := c.handleDisplayEventLocked(opcode, payload); err != nil {
 				c.fatalErr = err
-				c.mu.Unlock()
-				return err
+				return pendingEvent{}, false, err
 			}
-			c.compactInLocked()
-			c.mu.Unlock()
 			continue
 		}
 
 		entry := c.lookupLocked(objID)
 		if entry == nil || entry.iface == nil || int(opcode) >= len(entry.iface.Events) {
 			c.fatalErr = fmt.Errorf("wlx/wire: unexpected event opcode %d for object %d", opcode, objID)
-			err := c.fatalErr
-			c.mu.Unlock()
-			return err
+			return pendingEvent{}, false, c.fatalErr
 		}
 		msg := &entry.iface.Events[opcode]
 
@@ -615,33 +593,45 @@ func (c *Conn) DispatchPending() error {
 		// orphaned child are also safely drained.
 		if entry.zombie {
 			c.drainZombieEventLocked(entry.version, msg, payload)
-			c.compactInLocked()
-			c.mu.Unlock()
 			continue
 		}
 
-		var err error
-		nArgs, err = c.decodeEventArgsLocked(entry.version, msg, payload, argsBuf[:])
+		nArgs, err := c.decodeEventArgsLocked(entry.version, msg, payload, argsDst)
 		if err != nil {
 			c.fatalErr = err
-			c.mu.Unlock()
-			return err
+			return pendingEvent{}, false, err
 		}
 
-		handler = entry.handler
-		msgSig = msg.Signature
+		handler := entry.handler
 		// Server-side destructor events (e.g. wl_callback.done,
 		// wp_presentation_feedback.presented/discarded) destroy the object.
 		if msg.IsDestructor {
 			c.markZombieLocked(objID)
 		}
-		c.compactInLocked()
-		c.mu.Unlock()
+		return pendingEvent{
+			handler: handler,
+			sig:     msg.Signature,
+			opcode:  opcode,
+			nArgs:   nArgs,
+		}, true, nil
+	}
+}
 
-		if handler != nil {
-			handler(opcode, argsBuf[:nArgs])
+// DispatchPending dispatches all complete queued events without blocking on I/O.
+func (c *Conn) DispatchPending() error {
+	for {
+		var argsBuf [maxClosureArgs]wlx.Arg
+		ev, ok, err := c.nextEvent(argsBuf[:])
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return nil
+		}
+		if ev.handler != nil {
+			ev.handler(ev.opcode, argsBuf[:ev.nArgs])
 		} else {
-			wlx.CloseEventFDs(msgSig, argsBuf[:nArgs])
+			wlx.CloseEventFDs(ev.sig, argsBuf[:ev.nArgs])
 		}
 	}
 }

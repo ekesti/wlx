@@ -120,17 +120,6 @@ func SigArgCount(sig string) int {
 	return n
 }
 
-// SigFDCount returns the number of file descriptor ('h') arguments in sig.
-func SigFDCount(sig string) int {
-	n := 0
-	for i := 0; i < len(sig); i++ {
-		if sig[i] == 'h' {
-			n++
-		}
-	}
-	return n
-}
-
 // CloseEventFDs closes any FD arguments in args according to sig.
 func CloseEventFDs(sig string, args []Arg) {
 	sig = SkipSigSince(sig)
@@ -193,7 +182,7 @@ type Object struct {
 	conn    Transport
 	iface   *InterfaceDesc
 	raw     uintptr // sys backend: wl_proxy* (or wl_display*); 0 on wire backend.
-	gen     uint64  // wire backend: monotonic generation to catch stale handles after ID reuse.
+	gen     uint64  // monotonic generation token to reject stale handles after ID/proxy reuse.
 	id      uint32
 	version uint32
 }

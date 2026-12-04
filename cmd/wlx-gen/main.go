@@ -338,6 +338,30 @@ func writeMsgDesc(buf *bytes.Buffer, m xmlMessage, refs map[string]ifaceRef) {
 	buf.WriteString("},\n")
 }
 
+func goArgType(a xmlArg, refs map[string]ifaceRef) (string, error) {
+	switch a.Type {
+	case "int":
+		return "int32", nil
+	case "uint":
+		return "uint32", nil
+	case "fixed":
+		return "wlx.Fixed", nil
+	case "string":
+		if a.AllowNull {
+			return "*string", nil
+		}
+		return "string", nil
+	case "object", "new_id":
+		return resolveGoType(a.Interface, refs), nil
+	case "array":
+		return "[]byte", nil
+	case "fd":
+		return "int", nil
+	default:
+		return "", fmt.Errorf("unknown arg type %q", a.Type)
+	}
+}
+
 func writeRequestMethod(buf *bytes.Buffer, goName string, opcode int, req xmlMessage, refs map[string]ifaceRef) error {
 	methodName := safeMethodName(toPascal(req.Name))
 
@@ -350,42 +374,40 @@ func writeRequestMethod(buf *bytes.Buffer, goName string, opcode int, req xmlMes
 
 	for _, a := range req.Args {
 		pName := safeParamName(a.Name)
+		goType, err := goArgType(a, refs)
+		if err != nil {
+			return err
+		}
+		if a.Type != "new_id" {
+			params = append(params, pName+" "+goType)
+		}
 		switch a.Type {
 		case "int":
-			params = append(params, pName+" int32")
 			argExprs = append(argExprs, fmt.Sprintf("wlx.IntArg(%s)", pName))
 		case "uint":
-			params = append(params, pName+" uint32")
 			argExprs = append(argExprs, fmt.Sprintf("wlx.UintArg(%s)", pName))
 		case "fixed":
-			params = append(params, pName+" wlx.Fixed")
 			argExprs = append(argExprs, fmt.Sprintf("wlx.FixedArg(%s)", pName))
 		case "string":
 			if a.AllowNull {
-				params = append(params, pName+" *string")
 				argExprs = append(argExprs, fmt.Sprintf("wlx.OptStringArg(%s)", pName))
 			} else {
-				params = append(params, pName+" string")
 				argExprs = append(argExprs, fmt.Sprintf("wlx.StringArg(%s)", pName))
 			}
 		case "object":
-			objType := resolveGoType(a.Interface, refs)
-			params = append(params, pName+" "+objType)
-			if objType == "wlx.Object" {
+			if goType == "wlx.Object" {
 				argExprs = append(argExprs, fmt.Sprintf("wlx.ObjectArg(%s)", pName))
 			} else {
 				argExprs = append(argExprs, fmt.Sprintf("wlx.ObjectArg(%s.Object)", pName))
 			}
 		case "array":
-			params = append(params, pName+" []byte")
 			argExprs = append(argExprs, fmt.Sprintf("wlx.ArrayArg(%s)", pName))
 		case "fd":
-			params = append(params, pName+" int")
 			argExprs = append(argExprs, fmt.Sprintf("wlx.FDArg(%s)", pName))
 		case "new_id":
 			hasNewID = true
 			if a.Interface != "" {
-				newIDType = resolveGoType(a.Interface, refs)
+				newIDType = goType
 				newIDDesc = resolveDescExpr(a.Interface, refs)
 				argExprs = append(argExprs, "wlx.NewIDArg()")
 			} else {
@@ -394,8 +416,6 @@ func writeRequestMethod(buf *bytes.Buffer, goName string, opcode int, req xmlMes
 				params = append(params, "iface *wlx.InterfaceDesc", "version uint32")
 				argExprs = append(argExprs, "wlx.StringArg(iface.Name)", "wlx.UintArg(version)", "wlx.NewIDArg()")
 			}
-		default:
-			return fmt.Errorf("unknown arg type %q", a.Type)
 		}
 	}
 
@@ -442,29 +462,11 @@ func writeEventListener(buf *bytes.Buffer, goName string, events []xmlMessage, r
 		fieldName := toPascal(ev.Name)
 		var params []string
 		for _, a := range ev.Args {
-			pName := safeParamName(a.Name)
-			switch a.Type {
-			case "int":
-				params = append(params, pName+" int32")
-			case "uint":
-				params = append(params, pName+" uint32")
-			case "fixed":
-				params = append(params, pName+" wlx.Fixed")
-			case "string":
-				if a.AllowNull {
-					params = append(params, pName+" *string")
-				} else {
-					params = append(params, pName+" string")
-				}
-			case "object", "new_id":
-				params = append(params, pName+" "+resolveGoType(a.Interface, refs))
-			case "array":
-				params = append(params, pName+" []byte")
-			case "fd":
-				params = append(params, pName+" int")
-			default:
-				return fmt.Errorf("unknown event arg type %q", a.Type)
+			goType, err := goArgType(a, refs)
+			if err != nil {
+				return err
 			}
+			params = append(params, safeParamName(a.Name)+" "+goType)
 		}
 		fmt.Fprintf(buf, "\t%s func(%s)\n", fieldName, strings.Join(params, ", "))
 	}
@@ -602,8 +604,8 @@ func safeParamName(s string) string {
 
 var reservedMethods = map[string]bool{
 	"IsZero": true, "Conn": true, "Interface": true, "ID": true,
-	"Version": true, "RawPtr": true, "SetHandler": true, "Marshal": true,
-	"DestroyProxy": true, "SetListener": true,
+	"Version": true, "RawPtr": true, "Gen": true, "SetHandler": true,
+	"Marshal": true, "DestroyProxy": true, "SetListener": true,
 }
 
 func safeMethodName(s string) string {

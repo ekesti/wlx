@@ -49,113 +49,25 @@ var (
 func wlDispatcherTrampoline(impl, target uintptr, opcode uint32, message, argsPtr uintptr) int32 {
 	proxyMu.RLock()
 	entry := proxyMap[target]
-	var (
-		conn    *Conn
-		iface   *wlx.InterfaceDesc
-		version uint32
-		gen     uint64
-		handler wlx.EventHandler
-	)
+	var handler wlx.EventHandler
 	if entry != nil {
-		conn = entry.conn
-		iface = entry.iface
-		version = entry.version
-		gen = entry.gen
 		handler = entry.handler
 	}
 	proxyMu.RUnlock()
 
-	if entry == nil || iface == nil || int(opcode) >= len(iface.Events) {
+	if entry == nil || entry.iface == nil || int(opcode) >= len(entry.iface.Events) {
 		return 0
 	}
 
-	msg := &iface.Events[opcode]
+	msg := &entry.iface.Events[opcode]
 	var decoded [maxClosureArgs]wlx.Arg
-	nArgs := 0
-	if argsPtr != 0 {
-		sig := wlx.SkipSigSince(msg.Signature)
-		total := min(wlx.SigArgCount(msg.Signature), maxClosureArgs)
-		if total > 0 {
-			rawArgs := unsafe.Slice((*uint64)(cptr(argsPtr)), total)
-			for i := 0; i < total; i++ {
-				typ, _, rest, ok := wlx.NextSigArg(sig)
-				if !ok {
-					break
-				}
-				sig = rest
-				v := rawArgs[i]
-				switch typ {
-				case 'i':
-					decoded[i] = wlx.IntArg(int32(uint32(v)))
-				case 'u':
-					decoded[i] = wlx.UintArg(uint32(v))
-				case 'f':
-					decoded[i] = wlx.FixedArg(wlx.Fixed(int32(uint32(v))))
-				case 'h':
-					decoded[i] = wlx.FDArg(int(int32(uint32(v))))
-				case 's':
-					if p := uintptr(v); p != 0 {
-						decoded[i] = wlx.StringArg(goString(p))
-					}
-				case 'a':
-					var b []byte
-					if p := uintptr(v); p != 0 {
-						arr := (*cWLArray)(cptr(p))
-						if arr.size > 0 && arr.data != 0 {
-							b = make([]byte, int(arr.size))
-							copy(b, unsafe.Slice((*byte)(cptr(arr.data)), int(arr.size)))
-						}
-					}
-					decoded[i] = wlx.ArrayArg(b)
-				case 'o':
-					if p := uintptr(v); p != 0 {
-						var objIface *wlx.InterfaceDesc
-						var objVer uint32
-						var objGen uint64
-						proxyMu.RLock()
-						if pe := proxyMap[p]; pe != nil {
-							objIface = pe.iface
-							objVer = pe.version
-							objGen = pe.gen
-						}
-						proxyMu.RUnlock()
-						if p == conn.display.Load() {
-							objGen = 1
-						}
-						if objIface == nil && i < len(msg.Types) {
-							objIface = msg.Types[i]
-						}
-						if objVer == 0 {
-							objVer = wlProxyGetVersion(p)
-						}
-						decoded[i] = wlx.ObjectArg(wlx.NewObject(conn, objIface, wlProxyGetID(p), objVer, p, objGen))
-					}
-				case 'n':
-					// Server-created proxy: libwayland-client already allocated wl_proxy*
-					// before calling our dispatcher. Register it and attach our dispatcher.
-					if p := uintptr(v); p != 0 {
-						var objIface *wlx.InterfaceDesc
-						if i < len(msg.Types) {
-							objIface = msg.Types[i]
-						}
-						objGen := conn.registerProxy(p, objIface, version)
-						id := wlProxyGetID(p)
-						decoded[i] = wlx.Arg{
-							U64: uint64(id),
-							Obj: wlx.NewObject(conn, objIface, id, version, p, objGen),
-						}
-					}
-				}
-				nArgs++
-			}
-		}
-	}
+	nArgs := decodeCArgs(entry.conn, entry.version, msg, argsPtr, decoded[:])
 
 	// Server-side destructor events (e.g. wl_callback.done,
 	// wp_presentation_feedback.presented/discarded): unregister before the
 	// handler (making any DestroyProxy call inside handler a safe no-op), then
 	// destroy the C proxy only after handler returns.
-	autoDestroy := msg.IsDestructor && unregisterProxy(target, gen)
+	autoDestroy := msg.IsDestructor && unregisterProxy(target, entry.gen)
 
 	if handler != nil {
 		handler(uint16(opcode), decoded[:nArgs])
@@ -166,6 +78,85 @@ func wlDispatcherTrampoline(impl, target uintptr, opcode uint32, message, argsPt
 		wlProxyDestroy(target)
 	}
 	return 0
+}
+
+func decodeCArgs(conn *Conn, parentVer uint32, msg *wlx.MsgDesc, argsPtr uintptr, dst []wlx.Arg) int {
+	if argsPtr == 0 {
+		return 0
+	}
+	total := min(wlx.SigArgCount(msg.Signature), len(dst))
+	if total == 0 {
+		return 0
+	}
+	sig := wlx.SkipSigSince(msg.Signature)
+	rawArgs := unsafe.Slice((*uint64)(cptr(argsPtr)), total)
+	nArgs := 0
+	for i := 0; i < total; i++ {
+		typ, _, rest, ok := wlx.NextSigArg(sig)
+		if !ok {
+			break
+		}
+		sig = rest
+		v := rawArgs[i]
+		switch typ {
+		case 'i', 'u', 'f', 'h':
+			dst[i] = wlx.Arg{U64: uint64(uint32(v))}
+		case 's':
+			if p := uintptr(v); p != 0 {
+				dst[i] = wlx.StringArg(goString(p))
+			}
+		case 'a':
+			var b []byte
+			if p := uintptr(v); p != 0 {
+				arr := (*cWLArray)(cptr(p))
+				if arr.size > 0 && arr.data != 0 {
+					b = make([]byte, int(arr.size))
+					copy(b, unsafe.Slice((*byte)(cptr(arr.data)), int(arr.size)))
+				}
+			}
+			dst[i] = wlx.ArrayArg(b)
+		case 'o':
+			if p := uintptr(v); p != 0 {
+				var objIface *wlx.InterfaceDesc
+				var objVer uint32
+				var objGen uint64
+				proxyMu.RLock()
+				if pe := proxyMap[p]; pe != nil {
+					objIface = pe.iface
+					objVer = pe.version
+					objGen = pe.gen
+				}
+				proxyMu.RUnlock()
+				if p == conn.display.Load() {
+					objGen = 1
+				}
+				if objIface == nil && i < len(msg.Types) {
+					objIface = msg.Types[i]
+				}
+				if objVer == 0 {
+					objVer = wlProxyGetVersion(p)
+				}
+				dst[i] = wlx.ObjectArg(wlx.NewObject(conn, objIface, wlProxyGetID(p), objVer, p, objGen))
+			}
+		case 'n':
+			// Server-created proxy: libwayland-client already allocated wl_proxy*
+			// before calling our dispatcher. Register it and attach our dispatcher.
+			if p := uintptr(v); p != 0 {
+				var objIface *wlx.InterfaceDesc
+				if i < len(msg.Types) {
+					objIface = msg.Types[i]
+				}
+				objGen := conn.registerProxy(p, objIface, parentVer)
+				id := wlProxyGetID(p)
+				dst[i] = wlx.Arg{
+					U64: uint64(id),
+					Obj: wlx.NewObject(conn, objIface, id, parentVer, p, objGen),
+				}
+			}
+		}
+		nArgs++
+	}
+	return nArgs
 }
 
 // Conn is a libwayland-client connection implementing wlx.Transport and wlx.NativeHandles.
@@ -274,22 +265,18 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 	if dpy == 0 {
 		return wlx.Object{}, wlx.ErrDisconnected
 	}
-	proxy := obj.RawPtr()
-	if proxy == 0 {
+	// Check receiver ownership & liveness (including generation token to catch
+	// glibc tcache pointer-ABA reuse!) before encoding args.
+	if !c.isLiveObject(obj, dpy) {
 		return wlx.Object{}, wlx.ErrDestroyed
 	}
+	proxy := obj.RawPtr()
 
 	iface := obj.Interface()
 	if iface == nil || int(opcode) >= len(iface.Requests) {
 		return wlx.Object{}, fmt.Errorf("wlx/sys: invalid request opcode %d", opcode)
 	}
 	msg := &iface.Requests[opcode]
-
-	// Check receiver ownership & liveness (including generation token to catch
-	// glibc tcache pointer-ABA reuse!) before encoding args.
-	if !c.isLiveObject(obj, dpy) {
-		return wlx.Object{}, wlx.ErrDestroyed
-	}
 
 	var rawArgs [maxClosureArgs]uint64
 	var keepBytes [][]byte

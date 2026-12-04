@@ -135,7 +135,7 @@ func (s *Surface) AcquireWaitSyncFile(sl *Slot, timeout time.Duration) (int, boo
 	defer sl.mu.Unlock()
 
 	if sl.destroyed {
-		return -1, false, fmt.Errorf("wlx/dmabuf: slot destroyed")
+		return -1, false, wlx.ErrDestroyed
 	}
 
 	if s.explicit {
@@ -181,7 +181,7 @@ func (s *Surface) Present(sl *Slot, width, height int32, acquireSyncFileFD int) 
 	defer sl.mu.Unlock()
 
 	if sl.destroyed {
-		return fmt.Errorf("wlx/dmabuf: slot destroyed")
+		return wlx.ErrDestroyed
 	}
 
 	// Execute all fallible kernel sync ioctls BEFORE queuing any Wayland

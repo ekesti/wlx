@@ -16,6 +16,8 @@ const (
 	maxMsgSize = 0xFFFF
 )
 
+var zeroPad [3]byte
+
 func pad4(n int) int {
 	return (n + 3) &^ 3
 }
@@ -61,7 +63,7 @@ func (c *Conn) encodeRequestLocked(objID uint32, opcode uint16, msg *wlx.MsgDesc
 				if !nullable {
 					return rollback(fmt.Errorf("wlx/wire: %s arg %d: null object for non-nullable argument", msg.Name, i))
 				}
-			} else if !c.isLiveObjectLocked(a.Obj) {
+			} else if c.liveEntryLocked(a.Obj) == nil {
 				return rollback(wlx.ErrDestroyed)
 			}
 			c.outBytes = binary.LittleEndian.AppendUint32(c.outBytes, id)
@@ -89,9 +91,7 @@ func (c *Conn) encodeRequestLocked(objID uint32, opcode uint16, msg *wlx.MsgDesc
 				c.outBytes = binary.LittleEndian.AppendUint32(c.outBytes, uint32(n))
 				c.outBytes = append(c.outBytes, a.Str...)
 				c.outBytes = append(c.outBytes, 0)
-				for p := pad4(n) - n; p > 0; p-- {
-					c.outBytes = append(c.outBytes, 0)
-				}
+				c.outBytes = append(c.outBytes, zeroPad[:pad4(n)-n]...)
 			}
 
 		case 'a':
@@ -101,9 +101,7 @@ func (c *Conn) encodeRequestLocked(objID uint32, opcode uint16, msg *wlx.MsgDesc
 			}
 			c.outBytes = binary.LittleEndian.AppendUint32(c.outBytes, uint32(n))
 			c.outBytes = append(c.outBytes, a.Bytes...)
-			for p := pad4(n) - n; p > 0; p-- {
-				c.outBytes = append(c.outBytes, 0)
-			}
+			c.outBytes = append(c.outBytes, zeroPad[:pad4(n)-n]...)
 
 		case 'h':
 			fd := a.FD()
@@ -156,25 +154,11 @@ func (c *Conn) decodeEventArgsLocked(parentVersion uint32, msg *wlx.MsgDesc, pay
 			return fail(fmt.Errorf("wlx/wire: %s exceeds %d event args", msg.Name, len(dst)))
 		}
 		switch typ {
-		case 'i':
+		case 'i', 'u', 'f':
 			if off+4 > len(payload) {
-				return fail(fmt.Errorf("wlx/wire: %s truncated int arg %d", msg.Name, i))
+				return fail(fmt.Errorf("wlx/wire: %s truncated scalar arg %d", msg.Name, i))
 			}
-			dst[i] = wlx.IntArg(int32(binary.LittleEndian.Uint32(payload[off : off+4])))
-			off += 4
-
-		case 'u':
-			if off+4 > len(payload) {
-				return fail(fmt.Errorf("wlx/wire: %s truncated uint arg %d", msg.Name, i))
-			}
-			dst[i] = wlx.UintArg(binary.LittleEndian.Uint32(payload[off : off+4]))
-			off += 4
-
-		case 'f':
-			if off+4 > len(payload) {
-				return fail(fmt.Errorf("wlx/wire: %s truncated fixed arg %d", msg.Name, i))
-			}
-			dst[i] = wlx.FixedArg(wlx.Fixed(int32(binary.LittleEndian.Uint32(payload[off : off+4]))))
+			dst[i] = wlx.Arg{U64: uint64(binary.LittleEndian.Uint32(payload[off : off+4]))}
 			off += 4
 
 		case 's':
