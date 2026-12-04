@@ -178,6 +178,10 @@ func (w *FeedbackWatcher) handleFormatTable(fd int, size uint32) {
 	if size == 0 || size%16 != 0 {
 		return
 	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || st.Size < int64(size) {
+		return
+	}
 	mem, err := unix.Mmap(fd, 0, int(size), unix.PROT_READ, unix.MAP_PRIVATE)
 	if err != nil {
 		return
@@ -226,6 +230,9 @@ func (w *FeedbackWatcher) handleDone() {
 	}
 	w.current = snap
 	w.tranches = w.tranches[:0]
+	w.curTarget = 0
+	w.curFlags = 0
+	w.curIndices = w.curIndices[:0]
 	cb := w.onUpdate
 	w.mu.Unlock()
 
@@ -243,10 +250,15 @@ func (w *FeedbackWatcher) Current() *Feedback {
 
 // Close destroys the underlying zwp_linux_dmabuf_feedback_v1 object.
 func (w *FeedbackWatcher) Close() error {
-	if w == nil || w.fb.IsZero() {
+	if w == nil {
 		return nil
 	}
-	err := w.fb.Destroy()
+	w.mu.Lock()
+	fb := w.fb
 	w.fb = wp.LinuxDmabufFeedbackV1{}
-	return err
+	w.mu.Unlock()
+	if fb.IsZero() {
+		return nil
+	}
+	return fb.Destroy()
 }

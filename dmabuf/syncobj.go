@@ -5,10 +5,14 @@ package dmabuf
 import (
 	"errors"
 	"fmt"
+	"math"
 	"runtime"
+	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
+	"github.com/ekesti/wlx"
 	"github.com/ekesti/wlx/proto/wp"
 	"golang.org/x/sys/unix"
 )
@@ -355,10 +359,34 @@ func (n *DRMNode) RegisterEventFD(h SyncobjHandle, point uint64, eventFD int, wa
 	return nil
 }
 
+// MonotonicDeadline converts a relative timeout duration to an absolute
+// CLOCK_MONOTONIC nanosecond timestamp suitable for DRMNode.TimelineWait:
+//   - d == 0 returns 0 (non-blocking poll)
+//   - d < 0 returns math.MaxInt64 (wait indefinitely)
+//   - d > 0 returns CLOCK_MONOTONIC now + d
+func MonotonicDeadline(d time.Duration) int64 {
+	if d == 0 {
+		return 0
+	}
+	if d < 0 {
+		return math.MaxInt64
+	}
+	var ts unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
+		return math.MaxInt64
+	}
+	now := ts.Nano()
+	if now > math.MaxInt64-int64(d) {
+		return math.MaxInt64
+	}
+	return now + int64(d)
+}
+
 // Timeline pairs a kernel DRM syncobj timeline with its imported Wayland
 // wp_linux_drm_syncobj_timeline_v1 object and a reusable scratch binary syncobj
 // for portable SYNC_FD <-> timeline bridging across Mesa and NVIDIA.
 type Timeline struct {
+	mu      sync.Mutex
 	node    *DRMNode
 	handle  SyncobjHandle
 	scratch SyncobjHandle
@@ -411,6 +439,11 @@ func (t *Timeline) Handle() SyncobjHandle { return t.handle }
 // AttachSyncFile imports a Vulkan-exported SYNC_FD into a newly allocated
 // timeline point on t, ready to pass to SetAcquirePoint.
 func (t *Timeline) AttachSyncFile(syncFileFD int) (uint64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.handle == 0 || t.node == nil {
+		return 0, wlx.ErrDestroyed
+	}
 	pt := t.NextPoint()
 	if err := t.node.ImportSyncFile(t.scratch, syncFileFD); err != nil {
 		return 0, err
@@ -421,13 +454,20 @@ func (t *Timeline) AttachSyncFile(syncFileFD int) (uint64, error) {
 	return pt, nil
 }
 
-// ExportReleaseSyncFile waits until the compositor has materialized a fence at
-// point (using SyncobjWaitAvailable so it does not stall for GPU execution),
-// then exports a Linux sync_file FD ready for Vulkan vkImportSemaphoreFdKHR.
-func (t *Timeline) ExportReleaseSyncFile(point uint64, timeoutNsec int64) (int, error) {
+// ExportReleaseSyncFile waits up to timeout until the compositor has
+// materialized a fence at point (using SyncobjWaitAvailable so it does not
+// stall for GPU execution), then exports a Linux sync_file FD ready for Vulkan
+// vkImportSemaphoreFdKHR. Pass timeout == 0 to poll immediately or < 0 to wait
+// indefinitely.
+func (t *Timeline) ExportReleaseSyncFile(point uint64, timeout time.Duration) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.handle == 0 || t.node == nil {
+		return -1, wlx.ErrDestroyed
+	}
 	hs := []SyncobjHandle{t.handle}
 	pts := []uint64{point}
-	if _, err := t.node.TimelineWait(hs, pts, timeoutNsec, SyncobjWaitAvailable); err != nil {
+	if _, err := t.node.TimelineWait(hs, pts, MonotonicDeadline(timeout), SyncobjWaitAvailable); err != nil {
 		return -1, err
 	}
 	if err := t.node.Transfer(t.scratch, 0, t.handle, point); err != nil {
@@ -451,6 +491,8 @@ func (t *Timeline) Close() error {
 	if t == nil {
 		return nil
 	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if !t.WL.IsZero() {
 		_ = t.WL.Destroy()
 		t.WL = wp.LinuxDrmSyncobjTimelineV1{}

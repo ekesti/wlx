@@ -777,6 +777,11 @@ func (vk *headlessVK) allocDMABufImage(width, height int32, drmFmt uint32, vkFmt
 		}
 	}
 
+	if memTypeIdx == ^uint32(0) {
+		vkCall(vk.fnDestroyImage, vk.dev, uintptr(img), 0)
+		return nil, fmt.Errorf("no compatible Vulkan memory type for bits %#x", req.memoryTypeBits)
+	}
+
 	ded := vkMemoryDedicatedAllocateInfo{
 		sType: vkStructureTypeMemoryDedicatedAllocateInfo,
 		image: img,
@@ -873,7 +878,16 @@ func (vk *headlessVK) destroyImage(g *gpuImage) {
 }
 
 // renderClear clears g to RGBA and returns an exported SYNC_FD (or -1 if already signaled).
+// Takes ownership of waitSyncFileFD (>= 0) on both success and error.
 func (vk *headlessVK) renderClear(g *gpuImage, r, gr, b, a float32, waitSyncFileFD int) (int, error) {
+	closeWait := func() {
+		if waitSyncFileFD >= 0 {
+			_ = unix.Close(waitSyncFileFD)
+			waitSyncFileFD = -1
+		}
+	}
+	defer closeWait()
+
 	// Wait for command buffer reuse before recording (simple single-CB demo).
 	vkCall(vk.fnDeviceWaitIdle, vk.dev)
 	vkCall(vk.fnResetCommandBuffer, vk.cmdBuf, 0)
@@ -949,11 +963,12 @@ func (vk *headlessVK) renderClear(g *gpuImage, r, gr, b, a float32, waitSyncFile
 		}
 		if res := vkCall(vk.fnImportSemaphoreFdKHR, vk.dev, uintptr(unsafe.Pointer(&imp))); res == vkSuccess {
 			// Ownership of waitSyncFileFD transferred to Vulkan on success.
+			waitSyncFileFD = -1
 			submit.waitSemaphoreCount = 1
 			submit.pWaitSemaphores = &vk.waitSem
 			submit.pWaitDstStageMask = &waitStage
 		} else {
-			_ = unix.Close(waitSyncFileFD)
+			closeWait()
 		}
 	}
 

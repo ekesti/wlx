@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ekesti/wlx"
 	"github.com/ekesti/wlx/dmabuf"
@@ -63,9 +64,9 @@ func TestDRMSyncobjKernelIoctls(t *testing.T) {
 		t.Fatalf("initial timeline point = %v, want [0]", pts)
 	}
 
-	_, err = node.TimelineWait([]dmabuf.SyncobjHandle{tl}, []uint64{5}, 0, dmabuf.SyncobjWaitAll|dmabuf.SyncobjWaitForSubmit)
+	_, err = node.TimelineWait([]dmabuf.SyncobjHandle{tl}, []uint64{5}, dmabuf.MonotonicDeadline(5*time.Millisecond), dmabuf.SyncobjWaitAll|dmabuf.SyncobjWaitForSubmit)
 	if !dmabuf.IsTimeout(err) {
-		t.Fatalf("expected timeout waiting on unsubmitted point 5, got %v", err)
+		t.Fatalf("expected timeout waiting 5ms on unsubmitted point 5, got %v", err)
 	}
 
 	// 4. Wire eventfd to point 5, signal point 5 via the imported alias handle,
@@ -240,4 +241,85 @@ func TestLiveDMABufFeedbackAndRenderNode(t *testing.T) {
 
 	t.Logf("live dmabuf feedback on wire PASSED: main_device=%s -> %s, tranches=%d, ARGB8888 mods=%d, XRGB8888 mods=%d",
 		fb.MainDevice, node.Path(), len(fb.Tranches), len(argbMods), len(xrgbMods))
+}
+
+func TestDMABufValidationAndShortFormatTableNoSIGBUS(t *testing.T) {
+	// >4 planes must be rejected before hitting the compositor.
+	if _, err := dmabuf.CreateBufferImmed(wp.LinuxDmabufV1{}, dmabuf.BufferDesc{
+		Width:  64,
+		Height: 64,
+		Planes: make([]dmabuf.Plane, 5),
+	}); err == nil {
+		t.Fatalf("expected error for >4 planes")
+	}
+
+	// Short format_table FD claiming size=4096 must not SIGBUS!
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	serverFD := fds[1]
+	defer unix.Close(serverFD)
+
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		t.Fatalf("ConnectFD: %v", err)
+	}
+	defer conn.Close()
+
+	disp := core.DisplayFromObject(conn.Display())
+	reg, _ := disp.GetRegistry()
+	dmObj, _ := reg.Bind(1, &wp.LinuxDmabufV1Interface, 4)
+	dm := wp.LinuxDmabufV1FromObject(dmObj)
+
+	w, err := dmabuf.WatchDefaultFeedback(dm, nil)
+	if err != nil {
+		t.Fatalf("WatchDefaultFeedback: %v", err)
+	}
+	defer w.Close()
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+
+	// Create a 4-byte memfd, then send format_table(fd, size=4096) + done()!
+	shortFD, err := unix.MemfdCreate("short-table", unix.MFD_CLOEXEC)
+	if err != nil {
+		t.Fatalf("MemfdCreate: %v", err)
+	}
+	_, _ = unix.Write(shortFD, []byte{1, 2, 3, 4})
+	defer unix.Close(shortFD)
+
+	// Feedback object ID is 4 (1=display, 2=registry, 3=dmabuf, 4=feedback).
+	var msg []byte
+	// format_table (opcode 1): fd (in cmsg) + uint32 size=4096
+	msg = binary.LittleEndian.AppendUint32(msg, 4)
+	msg = binary.LittleEndian.AppendUint32(msg, (12<<16)|1)
+	msg = binary.LittleEndian.AppendUint32(msg, 4096)
+	// done (opcode 0): 0 args
+	msg = binary.LittleEndian.AppendUint32(msg, 4)
+	msg = binary.LittleEndian.AppendUint32(msg, (8<<16)|0)
+
+	oob := unix.UnixRights(shortFD)
+	if _, err := unix.SendmsgN(serverFD, msg, oob, nil, unix.MSG_NOSIGNAL); err != nil {
+		t.Fatalf("sendmsg: %v", err)
+	}
+	if err := conn.ReadEvents(); err != nil {
+		t.Fatalf("ReadEvents: %v", err)
+	}
+	if err := conn.DispatchPending(); err != nil {
+		t.Fatalf("DispatchPending: %v", err)
+	}
+	if w.Current() == nil {
+		t.Fatalf("expected Done snapshot even when short format_table was safely skipped")
+	}
+
+	// Closing Surface makes subsequent RegisterSlot/Present return ErrDestroyed.
+	dmSurf, err := dmabuf.NewSurface(core.Surface{}, dm, wp.LinuxDrmSyncobjManagerV1{}, nil)
+	if err != nil {
+		t.Fatalf("NewSurface: %v", err)
+	}
+	dmSurf.Close()
+	if _, err := dmSurf.RegisterSlot(dmabuf.BufferDesc{Width: 16, Height: 16, Planes: []dmabuf.Plane{{FD: 0}}}); err != wlx.ErrDestroyed {
+		t.Fatalf("RegisterSlot after Close = %v, want ErrDestroyed", err)
+	}
 }

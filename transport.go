@@ -165,7 +165,7 @@ var (
 		Version: 1,
 		IsCore:  true,
 		Events: []MsgDesc{
-			{Name: "done", Signature: "u", Types: []*InterfaceDesc{nil}},
+			{Name: "done", Signature: "u", Types: []*InterfaceDesc{nil}, IsDestructor: true},
 		},
 	}
 
@@ -193,16 +193,21 @@ type Object struct {
 	conn    Transport
 	iface   *InterfaceDesc
 	raw     uintptr // sys backend: wl_proxy* (or wl_display*); 0 on wire backend.
+	gen     uint64  // wire backend: monotonic generation to catch stale handles after ID reuse.
 	id      uint32
 	version uint32
 }
 
 // NewObject constructs an Object handle. Intended for Transport implementations.
-func NewObject(conn Transport, iface *InterfaceDesc, id, version uint32, raw uintptr) Object {
+// gen is a monotonic per-connection/backend generation token used to reject
+// stale Object copies after numeric IDs (wire) or C wl_proxy* addresses (sys)
+// are recycled.
+func NewObject(conn Transport, iface *InterfaceDesc, id, version uint32, raw uintptr, gen uint64) Object {
 	return Object{
 		conn:    conn,
 		iface:   iface,
 		raw:     raw,
+		gen:     gen,
 		id:      id,
 		version: version,
 	}
@@ -214,6 +219,7 @@ func (o Object) Interface() *InterfaceDesc { return o.iface }
 func (o Object) ID() uint32                { return o.id }
 func (o Object) Version() uint32           { return o.version }
 func (o Object) RawPtr() uintptr           { return o.raw }
+func (o Object) Gen() uint64               { return o.gen }
 
 // SetHandler registers a raw event handler for o.
 func (o Object) SetHandler(fn EventHandler) {

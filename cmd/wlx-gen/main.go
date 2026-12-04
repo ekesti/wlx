@@ -406,6 +406,10 @@ func writeRequestMethod(buf *bytes.Buffer, goName string, opcode int, req xmlMes
 
 	fmt.Fprintf(buf, "func (p %s) %s(%s) %s {\n", goName, methodName, strings.Join(params, ", "), retSig)
 
+	if untypedNewID {
+		buf.WriteString("\tif iface == nil {\n\t\treturn wlx.Object{}, wlx.ErrUnsupported\n\t}\n")
+	}
+
 	argsSlice := "nil"
 	if len(argExprs) > 0 {
 		fmt.Fprintf(buf, "\targs := [%d]wlx.Arg{%s}\n", len(argExprs), strings.Join(argExprs, ", "))

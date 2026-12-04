@@ -5,7 +5,9 @@ package dmabuf
 import (
 	"fmt"
 	"sync"
+	"time"
 
+	"github.com/ekesti/wlx"
 	"github.com/ekesti/wlx/proto/core"
 	"github.com/ekesti/wlx/proto/wp"
 	"golang.org/x/sys/unix"
@@ -35,6 +37,7 @@ func (sl *Slot) Busy() bool {
 // or DMA_BUF_IOCTL_*_SYNC_FILE + wl_buffer.release implicit sync fallback.
 type Surface struct {
 	mu        sync.Mutex
+	closed    bool
 	surf      core.Surface
 	dm        wp.LinuxDmabufV1
 	syncMgr   wp.LinuxDrmSyncobjManagerV1
@@ -77,6 +80,11 @@ func (s *Surface) ExplicitSync() bool { return s.explicit }
 // per-slot synchronization state (dedicated release timeline in explicit mode,
 // or dup'd primary FD + wl_buffer.release listener in implicit mode).
 func (s *Surface) RegisterSlot(desc BufferDesc) (*Slot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, wlx.ErrDestroyed
+	}
 	wlBuf, err := CreateBufferImmed(s.dm, desc)
 	if err != nil {
 		return nil, err
@@ -115,13 +123,14 @@ func (s *Surface) RegisterSlot(desc BufferDesc) (*Slot, error) {
 
 // AcquireWaitSyncFile checks whether sl is ready to be rendered into again and
 // optionally returns a Linux sync_file FD (caller must close) that the GPU must
-// wait on before writing to the buffer.
+// wait on before writing to the buffer. Pass timeout == 0 for a non-blocking
+// poll or < 0 to wait indefinitely (explicit sync).
 //
 // Returns (fd, ready, err):
 //   - ready == false means the compositor still owns sl (caller should pick
 //     another slot or dispatch more events).
 //   - ready == true and fd < 0 means no GPU wait is needed (e.g. first use).
-func (s *Surface) AcquireWaitSyncFile(sl *Slot, timeoutNsec int64) (int, bool, error) {
+func (s *Surface) AcquireWaitSyncFile(sl *Slot, timeout time.Duration) (int, bool, error) {
 	sl.mu.Lock()
 	defer sl.mu.Unlock()
 
@@ -133,7 +142,7 @@ func (s *Surface) AcquireWaitSyncFile(sl *Slot, timeoutNsec int64) (int, bool, e
 		if sl.pendingReleasePoint == 0 {
 			return -1, true, nil
 		}
-		fd, err := sl.releaseTL.ExportReleaseSyncFile(sl.pendingReleasePoint, timeoutNsec)
+		fd, err := sl.releaseTL.ExportReleaseSyncFile(sl.pendingReleasePoint, timeout)
 		if err != nil {
 			if IsTimeout(err) {
 				return -1, false, nil
@@ -164,6 +173,9 @@ func (s *Surface) AcquireWaitSyncFile(sl *Slot, timeoutNsec int64) (int, bool, e
 func (s *Surface) Present(sl *Slot, width, height int32, acquireSyncFileFD int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return wlx.ErrDestroyed
+	}
 
 	sl.mu.Lock()
 	defer sl.mu.Unlock()
@@ -208,12 +220,17 @@ func (s *Surface) Present(sl *Slot, width, height int32, acquireSyncFileFD int) 
 		if err := sl.releaseTL.SetReleasePoint(s.syncSurf, relPt); err != nil {
 			return err
 		}
+	}
+
+	if err := s.surf.Commit(); err != nil {
+		return err
+	}
+	if s.explicit {
 		sl.pendingReleasePoint = relPt
 	} else {
 		sl.busy = true
 	}
-
-	return s.surf.Commit()
+	return nil
 }
 
 // DestroySlot releases the Wayland buffer and per-slot sync resources.
@@ -251,6 +268,12 @@ func (s *Surface) Close() {
 	if s == nil {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.closed = true
 	if !s.syncSurf.IsZero() {
 		_ = s.syncSurf.Destroy()
 		s.syncSurf = wp.LinuxDrmSyncobjSurfaceV1{}

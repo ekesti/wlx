@@ -129,8 +129,8 @@ func CreateBufferImmed(dm wp.LinuxDmabufV1, desc BufferDesc) (core.Buffer, error
 	if dm.Version() < 2 {
 		return core.Buffer{}, fmt.Errorf("wlx/dmabuf: create_immed requires zwp_linux_dmabuf_v1 >= 2 (bound v%d)", dm.Version())
 	}
-	if desc.Width <= 0 || desc.Height <= 0 || len(desc.Planes) == 0 {
-		return core.Buffer{}, fmt.Errorf("wlx/dmabuf: invalid buffer desc %dx%d planes=%d", desc.Width, desc.Height, len(desc.Planes))
+	if desc.Width <= 0 || desc.Height <= 0 || len(desc.Planes) == 0 || len(desc.Planes) > 4 {
+		return core.Buffer{}, fmt.Errorf("wlx/dmabuf: invalid buffer desc %dx%d planes=%d (must be 1..4)", desc.Width, desc.Height, len(desc.Planes))
 	}
 
 	params, err := dm.CreateParams()

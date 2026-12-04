@@ -414,6 +414,9 @@ type Registry struct {
 func RegistryFromObject(o wlx.Object) Registry { return Registry{Object: o} }
 
 func (p Registry) Bind(name uint32, iface *wlx.InterfaceDesc, version uint32) (wlx.Object, error) {
+	if iface == nil {
+		return wlx.Object{}, wlx.ErrUnsupported
+	}
 	args := [4]wlx.Arg{wlx.UintArg(name), wlx.StringArg(iface.Name), wlx.UintArg(version), wlx.NewIDArg()}
 	return p.Marshal(0, iface, version, args[:])
 }

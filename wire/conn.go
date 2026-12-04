@@ -23,7 +23,9 @@ const (
 	maxClientID     = 0xFEFFFFFF
 	minServerID     = 0xFF000000
 
-	maxFDsPerSendmsg = 64
+	// Matches libwayland's MAX_FDS_OUT (src/connection.c): sending more than 28
+	// FDs in a single sendmsg triggers MSG_CTRUNC in libwayland-server.
+	maxFDsPerSendmsg = 28
 	recvFDBufCap     = 64
 	recvByteBufSize  = 16 * 1024
 	// Matches libwayland's WL_CLOSURE_MAX_ARGS.
@@ -39,6 +41,7 @@ func init() {
 type objEntry struct {
 	iface   *wlx.InterfaceDesc
 	version uint32
+	gen     uint64
 	handler wlx.EventHandler
 	alive   bool
 	zombie  bool
@@ -50,6 +53,8 @@ type Conn struct {
 	fd       int
 	closed   bool
 	fatalErr error
+
+	nextGen uint64
 
 	// Client object table: dense slice indexed by object ID (index 1 = wl_display).
 	clientObjs    []objEntry
@@ -64,6 +69,9 @@ type Conn struct {
 	inBytes []byte
 	inOff   int
 	inFDs   []int
+
+	recvBuf [recvByteBufSize]byte
+	recvOOB []byte
 }
 
 // Connect opens a Wayland connection according to the Wayland spec:
@@ -123,14 +131,17 @@ func ConnectFD(fd int) (*Conn, error) {
 
 	c := &Conn{
 		fd:         fd,
+		nextGen:    1,
 		clientObjs: make([]objEntry, 2, 64),
 		serverObjs: make(map[uint32]*objEntry),
 		outBytes:   make([]byte, 0, 4096),
 		inBytes:    make([]byte, 0, 4096),
+		recvOOB:    make([]byte, unix.CmsgSpace(recvFDBufCap*4)),
 	}
 	c.clientObjs[displayObjectID] = objEntry{
 		iface:   &wlx.CoreDisplayDesc,
 		version: 1,
+		gen:     1,
 		alive:   true,
 	}
 	return c, nil
@@ -139,7 +150,7 @@ func ConnectFD(fd int) (*Conn, error) {
 func (c *Conn) BackendName() string { return "wire" }
 
 func (c *Conn) Display() wlx.Object {
-	return wlx.NewObject(c, &wlx.CoreDisplayDesc, displayObjectID, 1, 0)
+	return wlx.NewObject(c, &wlx.CoreDisplayDesc, displayObjectID, 1, 0, 1)
 }
 
 func (c *Conn) DisplayFD() int {
@@ -178,6 +189,11 @@ func (c *Conn) Close() error {
 	return nil
 }
 
+func (c *Conn) nextGenLocked() uint64 {
+	c.nextGen++
+	return c.nextGen
+}
+
 func (c *Conn) lookupLocked(id uint32) *objEntry {
 	if id >= minServerID {
 		return c.serverObjs[id]
@@ -192,24 +208,40 @@ func (c *Conn) lookupLocked(id uint32) *objEntry {
 	return e
 }
 
-func (c *Conn) allocClientIDLocked(iface *wlx.InterfaceDesc, version uint32) (uint32, error) {
+// isLiveObjectLocked verifies that obj belongs to c and refers to a currently
+// live object with a matching generation token (catching stale copies even
+// after numeric Wayland IDs are recycled).
+func (c *Conn) isLiveObjectLocked(obj wlx.Object) bool {
+	if obj.Conn() != c {
+		return false
+	}
+	e := c.lookupLocked(obj.ID())
+	if e == nil || !e.alive {
+		return false
+	}
+	return e.gen == obj.Gen()
+}
+
+func (c *Conn) allocClientIDLocked(iface *wlx.InterfaceDesc, version uint32) (uint32, uint64, error) {
 	var id uint32
 	if n := len(c.freeClientIDs); n > 0 {
 		id = c.freeClientIDs[n-1]
 		c.freeClientIDs = c.freeClientIDs[:n-1]
 	} else {
 		if uint64(len(c.clientObjs)) > maxClientID {
-			return 0, fmt.Errorf("wlx/wire: client object ID space exhausted")
+			return 0, 0, fmt.Errorf("wlx/wire: client object ID space exhausted")
 		}
 		id = uint32(len(c.clientObjs))
 		c.clientObjs = append(c.clientObjs, objEntry{})
 	}
+	gen := c.nextGenLocked()
 	c.clientObjs[id] = objEntry{
 		iface:   iface,
 		version: version,
+		gen:     gen,
 		alive:   true,
 	}
-	return id, nil
+	return id, gen, nil
 }
 
 func (c *Conn) markZombieLocked(id uint32) {
@@ -229,7 +261,11 @@ func (c *Conn) deleteIDLocked(id uint32) {
 		return
 	}
 	if id >= minClientID && int(id) < len(c.clientObjs) {
-		c.clientObjs[id] = objEntry{}
+		e := &c.clientObjs[id]
+		if !e.alive && !e.zombie {
+			return // Guard against duplicate wl_display.delete_id corrupting freeClientIDs.
+		}
+		*e = objEntry{}
 		c.freeClientIDs = append(c.freeClientIDs, id)
 	}
 }
@@ -256,10 +292,10 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 		return wlx.Object{}, c.fatalErr
 	}
 
-	e := c.lookupLocked(obj.ID())
-	if e == nil || !e.alive {
+	if !c.isLiveObjectLocked(obj) {
 		return wlx.Object{}, wlx.ErrDestroyed
 	}
+	e := c.lookupLocked(obj.ID())
 	iface := e.iface
 	if iface == nil || int(opcode) >= len(iface.Requests) {
 		name := "<nil>"
@@ -271,12 +307,13 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 	msg := &iface.Requests[opcode]
 
 	var newID uint32
+	var newGen uint64
 	if newIface != nil {
 		if newVersion == 0 {
 			newVersion = e.version
 		}
 		var err error
-		newID, err = c.allocClientIDLocked(newIface, newVersion)
+		newID, newGen, err = c.allocClientIDLocked(newIface, newVersion)
 		if err != nil {
 			return wlx.Object{}, err
 		}
@@ -294,7 +331,7 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 	}
 
 	if newID != 0 {
-		return wlx.NewObject(c, newIface, newID, newVersion, 0), nil
+		return wlx.NewObject(c, newIface, newID, newVersion, 0, newGen), nil
 	}
 	return wlx.Object{}, nil
 }
@@ -302,18 +339,23 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 func (c *Conn) SetHandler(obj wlx.Object, fn wlx.EventHandler) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if e := c.lookupLocked(obj.ID()); e != nil && e.alive {
-		e.handler = fn
+	if c.isLiveObjectLocked(obj) {
+		c.lookupLocked(obj.ID()).handler = fn
 	}
 }
 
 func (c *Conn) DestroyProxy(obj wlx.Object) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.markZombieLocked(obj.ID())
+	if c.isLiveObjectLocked(obj) {
+		c.markZombieLocked(obj.ID())
+	}
 }
 
 // Flush transmits all queued outbound bytes and FDs to the compositor socket.
+// If the socket write buffer is temporarily full (EAGAIN), Flush polls both
+// POLLOUT and POLLIN (draining incoming socket bytes into the inbound buffer
+// without dispatching callbacks) to avoid bidirectional Wayland socket deadlocks.
 func (c *Conn) Flush() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -344,12 +386,18 @@ func (c *Conn) Flush() error {
 				continue
 			}
 			if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK) {
-				pfd := []unix.PollFd{{Fd: int32(c.fd), Events: unix.POLLOUT}}
+				pfd := []unix.PollFd{{Fd: int32(c.fd), Events: unix.POLLOUT | unix.POLLIN}}
 				c.mu.Unlock()
 				_, perr := unix.Poll(pfd, -1)
+				if perr == nil && pfd[0].Revents&unix.POLLIN != 0 {
+					_ = c.ReadEvents()
+				}
 				c.mu.Lock()
 				if c.closed {
 					return wlx.ErrDisconnected
+				}
+				if c.fatalErr != nil {
+					return c.fatalErr
 				}
 				if perr != nil && !errors.Is(perr, unix.EINTR) {
 					c.fatalErr = fmt.Errorf("wlx/wire: pollout: %w", perr)
@@ -412,24 +460,18 @@ func (c *Conn) CancelRead() {}
 
 // ReadEvents drains all currently available bytes and ancillary FDs from the socket.
 func (c *Conn) ReadEvents() error {
-	var tmp [recvByteBufSize]byte
-	oob := make([]byte, unix.CmsgSpace(recvFDBufCap*4))
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
 	for {
-		c.mu.Lock()
 		if c.closed {
-			c.mu.Unlock()
 			return wlx.ErrDisconnected
 		}
 		if c.fatalErr != nil {
-			err := c.fatalErr
-			c.mu.Unlock()
-			return err
+			return c.fatalErr
 		}
-		fd := c.fd
-		c.mu.Unlock()
 
-		n, oobn, flags, _, err := unix.Recvmsg(fd, tmp[:], oob, unix.MSG_CMSG_CLOEXEC|unix.MSG_DONTWAIT)
+		n, oobn, flags, _, err := unix.Recvmsg(c.fd, c.recvBuf[:], c.recvOOB, unix.MSG_CMSG_CLOEXEC|unix.MSG_DONTWAIT)
 		if err != nil {
 			if errors.Is(err, unix.EINTR) {
 				continue
@@ -437,17 +479,20 @@ func (c *Conn) ReadEvents() error {
 			if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK) {
 				return nil
 			}
-			return c.setFatal(fmt.Errorf("wlx/wire: recvmsg: %w", err))
+			c.fatalErr = fmt.Errorf("wlx/wire: recvmsg: %w", err)
+			return c.fatalErr
 		}
 		if flags&unix.MSG_CTRUNC != 0 {
-			return c.setFatal(fmt.Errorf("wlx/wire: ancillary control message truncated (MSG_CTRUNC)"))
+			c.fatalErr = fmt.Errorf("wlx/wire: ancillary control message truncated (MSG_CTRUNC)")
+			return c.fatalErr
 		}
 
 		var gotFDs []int
 		if oobn > 0 {
-			scms, perr := unix.ParseSocketControlMessage(oob[:oobn])
+			scms, perr := unix.ParseSocketControlMessage(c.recvOOB[:oobn])
 			if perr != nil {
-				return c.setFatal(fmt.Errorf("wlx/wire: parse cmsg: %w", perr))
+				c.fatalErr = fmt.Errorf("wlx/wire: parse cmsg: %w", perr)
+				return c.fatalErr
 			}
 			for _, scm := range scms {
 				if fds, rerr := unix.ParseUnixRights(&scm); rerr == nil {
@@ -457,31 +502,13 @@ func (c *Conn) ReadEvents() error {
 		}
 
 		if n == 0 && len(gotFDs) == 0 {
-			return c.setFatal(wlx.ErrDisconnected)
+			c.fatalErr = wlx.ErrDisconnected
+			return c.fatalErr
 		}
 
-		c.mu.Lock()
-		if c.closed {
-			for _, f := range gotFDs {
-				_ = unix.Close(f)
-			}
-			c.mu.Unlock()
-			return wlx.ErrDisconnected
-		}
-		c.inBytes = append(c.inBytes, tmp[:n]...)
+		c.inBytes = append(c.inBytes, c.recvBuf[:n]...)
 		c.inFDs = append(c.inFDs, gotFDs...)
-		c.mu.Unlock()
 	}
-}
-
-func (c *Conn) setFatal(err error) error {
-	c.mu.Lock()
-	if c.fatalErr == nil {
-		c.fatalErr = err
-	}
-	out := c.fatalErr
-	c.mu.Unlock()
-	return out
 }
 
 // DispatchPending dispatches all complete queued events without blocking on I/O.
@@ -496,6 +523,10 @@ func (c *Conn) DispatchPending() error {
 		)
 
 		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return wlx.ErrDisconnected
+		}
 		if c.fatalErr != nil {
 			err := c.fatalErr
 			c.mu.Unlock()
@@ -549,14 +580,11 @@ func (c *Conn) DispatchPending() error {
 		}
 		msg := &entry.iface.Events[opcode]
 
-		// Zombie object: drop payload AND drain/close any carried FDs so the
-		// ancillary FD ring stays synchronized with subsequent messages.
+		// Zombie object: drop payload, drain/close carried FDs, and register any
+		// server-created child new_id as a zombie so subsequent events on that
+		// orphaned child are also safely drained.
 		if entry.zombie {
-			for i := wlx.SigFDCount(msg.Signature); i > 0; i-- {
-				if fd, ok := c.popInFDLocked(); ok {
-					_ = unix.Close(fd)
-				}
-			}
+			c.drainZombieEventLocked(entry.version, msg, payload)
 			c.compactInLocked()
 			c.mu.Unlock()
 			continue
@@ -572,8 +600,9 @@ func (c *Conn) DispatchPending() error {
 
 		handler = entry.handler
 		msgSig = msg.Signature
-		// wl_callback.done is a server-side destructor event; mark zombie immediately.
-		if entry.iface.Name == "wl_callback" && opcode == 0 {
+		// Server-side destructor events (e.g. wl_callback.done,
+		// wp_presentation_feedback.presented/discarded) destroy the object.
+		if msg.IsDestructor {
 			c.markZombieLocked(objID)
 		}
 		c.compactInLocked()

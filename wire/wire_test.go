@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ekesti/wlx"
 	"github.com/ekesti/wlx/proto/core"
@@ -434,6 +435,388 @@ func TestWireMalformedHeaderNotBlockedByPrepareRead(t *testing.T) {
 	}
 	if err := conn.DispatchPending(); err == nil {
 		t.Fatalf("DispatchPending expected framing error for size=4 header, got nil")
+	}
+}
+
+func TestWireStaleHandleAfterIDRecycleAndDuplicateDeleteID(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	serverFD := fds[1]
+	defer unix.Close(serverFD)
+
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		t.Fatalf("ConnectFD: %v", err)
+	}
+	defer conn.Close()
+
+	disp := core.DisplayFromObject(conn.Display())
+	reg, _ := disp.GetRegistry()
+	compObj, _ := reg.Bind(1, &core.CompositorInterface, 4)
+	comp := core.CompositorFromObject(compObj)
+
+	surfA, err := comp.CreateSurface()
+	if err != nil {
+		t.Fatalf("CreateSurface A: %v", err)
+	}
+	idA := surfA.ID()
+	if err := surfA.Destroy(); err != nil {
+		t.Fatalf("Destroy A: %v", err)
+	}
+
+	// Server sends DUPLICATE delete_id(idA) twice!
+	var pDel []byte
+	pDel = binary.LittleEndian.AppendUint32(pDel, idA)
+	dupDel := append(buildWireMsg(1, 1, pDel), buildWireMsg(1, 1, pDel)...)
+	sendRaw(t, serverFD, dupDel)
+	if err := conn.ReadEvents(); err != nil {
+		t.Fatalf("ReadEvents: %v", err)
+	}
+	if err := conn.DispatchPending(); err != nil {
+		t.Fatalf("DispatchPending: %v", err)
+	}
+
+	// Next two allocations must recycle idA ONCE and get a fresh ID for the second.
+	surfB, err := comp.CreateSurface()
+	if err != nil {
+		t.Fatalf("CreateSurface B: %v", err)
+	}
+	surfC, err := comp.CreateSurface()
+	if err != nil {
+		t.Fatalf("CreateSurface C: %v", err)
+	}
+	if surfB.ID() != idA {
+		t.Fatalf("expected surfB to recycle ID %d, got %d", idA, surfB.ID())
+	}
+	if surfC.ID() == surfB.ID() {
+		t.Fatalf("duplicate delete_id caused ID collision: surfB=%d surfC=%d", surfB.ID(), surfC.ID())
+	}
+
+	// Stale handle surfA (same numeric ID as live surfB!) must be rejected with ErrDestroyed.
+	if err := surfA.Commit(); !errors.Is(err, wlx.ErrDestroyed) {
+		t.Fatalf("stale surfA.Commit() = %v, want ErrDestroyed", err)
+	}
+	if err := surfA.Destroy(); !errors.Is(err, wlx.ErrDestroyed) {
+		t.Fatalf("stale surfA.Destroy() = %v, want ErrDestroyed", err)
+	}
+	// Live surfB must remain unaffected.
+	if err := surfB.Commit(); err != nil {
+		t.Fatalf("live surfB.Commit() failed: %v", err)
+	}
+}
+
+func TestWireZombieParentServerCreatedChild(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	serverFD := fds[1]
+	defer unix.Close(serverFD)
+
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		t.Fatalf("ConnectFD: %v", err)
+	}
+	defer conn.Close()
+
+	disp := core.DisplayFromObject(conn.Display())
+	reg, _ := disp.GetRegistry()
+	ddObj, _ := reg.Bind(1, &core.DataDeviceInterface, 3)
+	dd := core.DataDeviceFromObject(ddObj)
+	cb, _ := disp.Sync()
+
+	// Destroy wl_data_device (enters zombie state).
+	if err := dd.Release(); err != nil {
+		t.Fatalf("dd.Release: %v", err)
+	}
+
+	cbDone := false
+	cb.SetListener(core.CallbackListener{
+		Done: func(uint32) { cbDone = true },
+	})
+
+	// Server sends in-flight data_offer(0xFF000001) on ZOMBIE dd, followed by
+	// offer("text/plain") on the orphaned child 0xFF000001, followed by live cb.done!
+	const orphanID = 0xFF000001
+	var pNew, pOffer, pDone []byte
+	pNew = binary.LittleEndian.AppendUint32(pNew, orphanID)
+	pOffer = appendWireStr(pOffer, "text/plain")
+	pDone = binary.LittleEndian.AppendUint32(pDone, 42)
+
+	var batch []byte
+	batch = append(batch, buildWireMsg(dd.ID(), 0, pNew)...)
+	batch = append(batch, buildWireMsg(orphanID, 0, pOffer)...)
+	batch = append(batch, buildWireMsg(cb.ID(), 0, pDone)...)
+	sendRaw(t, serverFD, batch)
+
+	if err := conn.ReadEvents(); err != nil {
+		t.Fatalf("ReadEvents: %v", err)
+	}
+	if err := conn.DispatchPending(); err != nil {
+		t.Fatalf("DispatchPending crashed on zombie-parent server child: %v", err)
+	}
+	if !cbDone {
+		t.Fatalf("live callback after zombie orphan events did not fire")
+	}
+}
+
+func TestWireCloseInsideEventHandler(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	serverFD := fds[1]
+	defer unix.Close(serverFD)
+
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		t.Fatalf("ConnectFD: %v", err)
+	}
+
+	disp := core.DisplayFromObject(conn.Display())
+	cb1, _ := disp.Sync()
+	cb2, _ := disp.Sync()
+
+	cb2Fired := false
+	cb1.SetListener(core.CallbackListener{
+		Done: func(uint32) { _ = conn.Close() },
+	})
+	cb2.SetListener(core.CallbackListener{
+		Done: func(uint32) { cb2Fired = true },
+	})
+
+	var p []byte
+	p = binary.LittleEndian.AppendUint32(p, 1)
+	sendRaw(t, serverFD, append(buildWireMsg(cb1.ID(), 0, p), buildWireMsg(cb2.ID(), 0, p)...))
+
+	if err := conn.ReadEvents(); err != nil {
+		t.Fatalf("ReadEvents: %v", err)
+	}
+	err = conn.DispatchPending()
+	if !errors.Is(err, wlx.ErrDisconnected) {
+		t.Fatalf("DispatchPending after Close in handler = %v, want ErrDisconnected", err)
+	}
+	if cb2Fired {
+		t.Fatalf("second handler fired after Close()")
+	}
+}
+
+func TestWireNoFDLeaks(t *testing.T) {
+	countOpenFDs := func() int {
+		entries, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Skipf("cannot read /proc/self/fd: %v", err)
+		}
+		return len(entries)
+	}
+
+	before := countOpenFDs()
+	for iter := 0; iter < 50; iter++ {
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("Socketpair: %v", err)
+		}
+		serverFD := fds[1]
+		conn, err := wire.ConnectFD(fds[0])
+		if err != nil {
+			_ = unix.Close(serverFD)
+			t.Fatalf("ConnectFD: %v", err)
+		}
+
+		disp := core.DisplayFromObject(conn.Display())
+		reg, _ := disp.GetRegistry()
+		shmObj, _ := reg.Bind(1, &core.ShmInterface, 1)
+		seatObj, _ := reg.Bind(2, &core.SeatInterface, 7)
+		kb, _ := core.SeatFromObject(seatObj).GetKeyboard()
+		_ = kb.Release() // zombie!
+
+		outFD := makeMemFD(t, "OUT")
+		_, _ = core.ShmFromObject(shmObj).CreatePool(outFD, 3)
+		_ = unix.Close(outFD)
+		if err := conn.Flush(); err != nil {
+			t.Fatalf("Flush: %v", err)
+		}
+		_, srvFDs := recvRaw(t, serverFD)
+		for _, f := range srvFDs {
+			_ = unix.Close(f)
+		}
+
+		// Send zombie FD event so wire must drain & close it.
+		inFD := makeMemFD(t, "ZOMBIE")
+		var p []byte
+		p = binary.LittleEndian.AppendUint32(p, core.KeyboardKeymapFormatXkbV1)
+		p = binary.LittleEndian.AppendUint32(p, 6)
+		sendRaw(t, serverFD, buildWireMsg(kb.ID(), 0, p), inFD)
+		_ = unix.Close(inFD)
+
+		if err := conn.ReadEvents(); err != nil {
+			t.Fatalf("ReadEvents: %v", err)
+		}
+		if err := conn.DispatchPending(); err != nil {
+			t.Fatalf("DispatchPending: %v", err)
+		}
+		_ = conn.Close()
+		_ = unix.Close(serverFD)
+	}
+	after := countOpenFDs()
+	if after != before {
+		t.Fatalf("FD leak detected across 50 iterations: before=%d after=%d (delta=%+d)", before, after, after-before)
+	}
+}
+
+func TestWireBidirectionalFlushNoDeadlock(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	serverFD := fds[1]
+	defer unix.Close(serverFD)
+
+	// Shrink socket buffers so both directions saturate quickly.
+	_ = unix.SetsockoptInt(fds[0], unix.SOL_SOCKET, unix.SO_SNDBUF, 4096)
+	_ = unix.SetsockoptInt(fds[0], unix.SOL_SOCKET, unix.SO_RCVBUF, 4096)
+	_ = unix.SetsockoptInt(serverFD, unix.SOL_SOCKET, unix.SO_SNDBUF, 4096)
+	_ = unix.SetsockoptInt(serverFD, unix.SOL_SOCKET, unix.SO_RCVBUF, 4096)
+
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		t.Fatalf("ConnectFD: %v", err)
+	}
+	defer conn.Close()
+
+	disp := core.DisplayFromObject(conn.Display())
+	reg, _ := disp.GetRegistry()
+	compObj, _ := reg.Bind(1, &core.CompositorInterface, 4)
+	surf, _ := core.CompositorFromObject(compObj).CreateSurface()
+
+	// Queue enough outbound bytes to overflow the shrunk client send buffer.
+	for i := 0; i < 4000; i++ {
+		if err := surf.Commit(); err != nil {
+			t.Fatalf("Commit[%d]: %v", i, err)
+		}
+	}
+
+	// Mock server first sends a large burst of wl_registry.global events before
+	// draining client requests — if client Flush only polled POLLOUT, both sides
+	// would deadlock!
+	serverDone := make(chan error, 1)
+	go func() {
+		var ev []byte
+		ev = binary.LittleEndian.AppendUint32(ev, 1)
+		ev = appendWireStr(ev, "wl_compositor")
+		ev = binary.LittleEndian.AppendUint32(ev, 4)
+		msg := buildWireMsg(reg.ID(), 0, ev)
+		var burst []byte
+		for i := 0; i < 600; i++ {
+			burst = append(burst, msg...)
+		}
+		// Write burst in blocking chunks while client is flushing.
+		for off := 0; off < len(burst); {
+			n, werr := unix.Write(serverFD, burst[off:])
+			if werr != nil {
+				serverDone <- werr
+				return
+			}
+			off += n
+		}
+		// Now drain client bytes until socket stays quiet briefly.
+		tmp := make([]byte, 4096)
+		_ = unix.SetNonblock(serverFD, true)
+		quiet := 0
+		for quiet < 10 {
+			n, rerr := unix.Read(serverFD, tmp)
+			if n > 0 {
+				quiet = 0
+				continue
+			}
+			if errors.Is(rerr, unix.EAGAIN) {
+				quiet++
+				time.Sleep(2 * time.Millisecond)
+				continue
+			}
+			break
+		}
+		serverDone <- nil
+	}()
+
+	flushDone := make(chan error, 1)
+	go func() { flushDone <- conn.Flush() }()
+
+	select {
+	case err := <-flushDone:
+		if err != nil {
+			t.Fatalf("Flush failed: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("Flush deadlocked on bidirectional full socket!")
+	}
+	if err := <-serverDone; err != nil {
+		t.Fatalf("mock server error: %v", err)
+	}
+}
+
+func TestWireMalformedInputsNeverPanicOrLeakFDs(t *testing.T) {
+	countOpenFDs := func() int {
+		entries, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Skipf("cannot read /proc/self/fd: %v", err)
+		}
+		return len(entries)
+	}
+	before := countOpenFDs()
+
+	cases := []struct {
+		name string
+		raw  []byte
+		fd   bool
+	}{
+		{"size_too_small", []byte{1, 0, 0, 0, 0, 0, 4, 0}, false},
+		{"size_unaligned", []byte{1, 0, 0, 0, 0, 0, 10, 0, 0, 0}, false},
+		{"unknown_object", buildWireMsg(999, 0, nil), false},
+		{"bad_opcode", buildWireMsg(2, 99, nil), false},
+		{"truncated_string", buildWireMsg(2, 0, []byte{1, 0, 0, 0, 20, 0, 0, 0, 'a', 'b', 'c', 0}), false},
+		{"missing_nul_string", buildWireMsg(2, 0, []byte{1, 0, 0, 0, 4, 0, 0, 0, 'a', 'b', 'c', 'd', 1, 0, 0, 0}), false},
+		{"trailing_garbage", buildWireMsg(2, 1, []byte{1, 0, 0, 0, 2, 0, 0, 0}), false},
+		{"invalid_server_new_id", buildWireMsg(3, 0, []byte{5, 0, 0, 0}), false},
+		{"missing_fd", buildWireMsg(4, 0, []byte{1, 0, 0, 0, 4, 0, 0, 0}), false},
+		{"truncated_after_fd", buildWireMsg(4, 0, []byte{1, 0, 0, 0}), true},
+	}
+
+	for _, tc := range cases {
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("Socketpair: %v", err)
+		}
+		conn, err := wire.ConnectFD(fds[0])
+		if err != nil {
+			_ = unix.Close(fds[1])
+			t.Fatalf("ConnectFD: %v", err)
+		}
+		disp := core.DisplayFromObject(conn.Display())
+		reg, _ := disp.GetRegistry()                     // ID 2
+		_, _ = reg.Bind(1, &core.DataDeviceInterface, 3) // ID 3
+		_, _ = reg.Bind(2, &core.KeyboardInterface, 7)   // ID 4
+
+		if tc.fd {
+			mfd := makeMemFD(t, "LEAK")
+			sendRaw(t, fds[1], tc.raw, mfd)
+			_ = unix.Close(mfd)
+		} else {
+			sendRaw(t, fds[1], tc.raw)
+		}
+		_ = conn.ReadEvents()
+		if err := conn.DispatchPending(); err == nil {
+			t.Errorf("case %q: expected decode/framing error, got nil", tc.name)
+		}
+		_ = conn.Close()
+		_ = unix.Close(fds[1])
+	}
+
+	after := countOpenFDs()
+	if after != before {
+		t.Fatalf("FD leak on malformed inputs: before=%d after=%d", before, after)
 	}
 }
 

@@ -122,7 +122,6 @@ func ensureLibWayland() error {
 			{&symDisplayReadEvents, "wl_display_read_events"},
 			{&symDisplayGetError, "wl_display_get_error"},
 			{&symDisplayGetProtocolError, "wl_display_get_protocol_error"},
-			{&symErrnoLoc, "__errno_location"},
 			{&symProxyMarshalArrayFlags, "wl_proxy_marshal_array_flags"},
 			{&symProxyDestroy, "wl_proxy_destroy"},
 			{&symProxyAddDispatcher, "wl_proxy_add_dispatcher"},
@@ -136,6 +135,19 @@ func ensureLibWayland() error {
 				return
 			}
 			*s.dst = addr
+		}
+
+		// Resolve __errno_location from libwayland-client (or fallback to libc.so.6).
+		if addr, derr := purego.Dlsym(h, "__errno_location"); derr == nil && addr != 0 {
+			symErrnoLoc = addr
+		} else if libc, lerr := purego.Dlopen("libc.so.6", purego.RTLD_LAZY|purego.RTLD_LOCAL); lerr == nil && libc != 0 {
+			if addr, derr := purego.Dlsym(libc, "__errno_location"); derr == nil && addr != 0 {
+				symErrnoLoc = addr
+			}
+		}
+		if symErrnoLoc == 0 {
+			libErr = fmt.Errorf("wlx/sys: dlsym __errno_location failed")
+			return
 		}
 	})
 	return libErr

@@ -314,6 +314,38 @@ func TestDestroyedObjectSafetyBothBackends(t *testing.T) {
 		}
 		surf.DestroyProxy() // must be a safe no-op
 
+		// Passing a destroyed object as an argument must return ErrDestroyed (no C UAF on sys).
+		surf2, err := core.CompositorFromObject(compObj).CreateSurface()
+		if err != nil {
+			_ = conn.Close()
+			t.Fatalf("[%s] CreateSurface 2: %v", conn.BackendName(), err)
+		}
+		if err := surf2.Attach(core.Buffer{Object: surf.Object}, 0, 0); !errors.Is(err, wlx.ErrDestroyed) {
+			_ = conn.Close()
+			t.Fatalf("[%s] Attach(destroyed) = %v, want ErrDestroyed", conn.BackendName(), err)
+		}
+		_ = surf2.Destroy()
+
+		// Passing nil InterfaceDesc to Registry.Bind must return an error instead of panicking.
+		if _, err := reg.Bind(compName, nil, 1); err == nil {
+			_ = conn.Close()
+			t.Fatalf("[%s] Bind(nil iface) expected error, got nil", conn.BackendName())
+		}
+
+		// Cross-connection Object must be rejected.
+		conn2, err := wlx.Connect(wlx.Options{Backend: b})
+		if err != nil {
+			_ = conn.Close()
+			t.Fatalf("Connect2(%v): %v", b, err)
+		}
+		foreignDisp := conn2.Display()
+		if _, err := conn.Marshal(foreignDisp, 0, &core.CallbackInterface, 1, []wlx.Arg{wlx.NewIDArg()}); !errors.Is(err, wlx.ErrDestroyed) {
+			_ = conn2.Close()
+			_ = conn.Close()
+			t.Fatalf("[%s] Marshal(foreign conn obj) = %v, want ErrDestroyed", conn.BackendName(), err)
+		}
+		_ = conn2.Close()
+
 		_ = conn.Close()
 	}
 }
