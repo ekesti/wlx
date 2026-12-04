@@ -3,7 +3,31 @@ package wlx
 import (
 	"errors"
 	"fmt"
+	"sync"
 )
+
+// MaxClosureArgs matches libwayland's WL_CLOSURE_MAX_ARGS.
+const MaxClosureArgs = 20
+
+var argBufPool = sync.Pool{
+	New: func() any { return new([MaxClosureArgs]Arg) },
+}
+
+// AcquireArgs borrows a zeroed argument buffer for marshaling requests or
+// dispatching events without heap allocation. Callers must return it with
+// ReleaseArgs after the synchronous Marshal or EventHandler call completes.
+func AcquireArgs() *[MaxClosureArgs]Arg {
+	return argBufPool.Get().(*[MaxClosureArgs]Arg)
+}
+
+// ReleaseArgs zeroes the first n slots of buf (releasing any string/slice/Object
+// references for GC) and returns buf to the pool.
+func ReleaseArgs(buf *[MaxClosureArgs]Arg, n int) {
+	if n > 0 {
+		clear(buf[:n])
+	}
+	argBufPool.Put(buf)
+}
 
 // ErrUnsupported indicates a requested backend or capability is unavailable.
 var ErrUnsupported = errors.New("wlx: unsupported")
@@ -174,6 +198,7 @@ var (
 )
 
 // EventHandler receives decoded events for an Object.
+// The args slice is only valid for the duration of the callback.
 type EventHandler func(opcode uint16, args []Arg)
 
 // Object is a lightweight value handle to a Wayland protocol object.

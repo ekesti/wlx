@@ -18,11 +18,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const (
-	wlMarshalFlagDestroy = 1 << 0
-	// Matches libwayland's WL_CLOSURE_MAX_ARGS.
-	maxClosureArgs = 20
-)
+const wlMarshalFlagDestroy = 1 << 0
+
+type sysMarshalScratch struct {
+	rawArgs [wlx.MaxClosureArgs]uint64
+	arrBuf  [wlx.MaxClosureArgs]cWLArray
+	strBuf  [512]byte
+}
+
+var sysScratchPool = sync.Pool{
+	New: func() any { return new(sysMarshalScratch) },
+}
 
 func init() {
 	wlx.RegisterBackend(wlx.BackendSys, func(opts wlx.Options) (wlx.Transport, error) {
@@ -60,8 +66,6 @@ func wlDispatcherTrampoline(impl, target uintptr, opcode uint32, message, argsPt
 	}
 
 	msg := &entry.iface.Events[opcode]
-	var decoded [maxClosureArgs]wlx.Arg
-	nArgs := decodeCArgs(entry.conn, entry.version, msg, argsPtr, decoded[:])
 
 	// Server-side destructor events (e.g. wl_callback.done,
 	// wp_presentation_feedback.presented/discarded): unregister before the
@@ -69,10 +73,19 @@ func wlDispatcherTrampoline(impl, target uintptr, opcode uint32, message, argsPt
 	// destroy the C proxy only after handler returns.
 	autoDestroy := msg.IsDestructor && unregisterProxy(target, entry.gen)
 
-	if handler != nil {
-		handler(uint16(opcode), decoded[:nArgs])
+	if argsPtr == 0 || msg.Signature == "" {
+		if handler != nil {
+			handler(uint16(opcode), nil)
+		}
 	} else {
-		wlx.CloseEventFDs(msg.Signature, decoded[:nArgs])
+		decoded := wlx.AcquireArgs()
+		nArgs := decodeCArgs(entry.conn, entry.version, msg, argsPtr, decoded[:])
+		if handler != nil {
+			handler(uint16(opcode), decoded[:nArgs])
+		} else {
+			wlx.CloseEventFDs(msg.Signature, decoded[:nArgs])
+		}
+		wlx.ReleaseArgs(decoded, nArgs)
 	}
 	if autoDestroy {
 		wlProxyDestroy(target)
@@ -278,11 +291,18 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 	}
 	msg := &iface.Requests[opcode]
 
-	var rawArgs [maxClosureArgs]uint64
-	var keepBytes [][]byte
-	var arrBuf [maxClosureArgs]cWLArray
-	arrIdx := 0
+	var (
+		sc        *sysMarshalScratch
+		argsPtr   unsafe.Pointer
+		keepBytes [][]byte
+	)
+	if len(args) > 0 {
+		sc = sysScratchPool.Get().(*sysMarshalScratch)
+		defer sysScratchPool.Put(sc)
+	}
 
+	arrIdx := 0
+	strOff := 0
 	sig := wlx.SkipSigSince(msg.Signature)
 	i := 0
 	for {
@@ -291,8 +311,8 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 			break
 		}
 		sig = rest
-		if i >= maxClosureArgs {
-			return wlx.Object{}, fmt.Errorf("wlx/sys: %s exceeds %d args", msg.Name, maxClosureArgs)
+		if i >= wlx.MaxClosureArgs {
+			return wlx.Object{}, fmt.Errorf("wlx/sys: %s exceeds %d args", msg.Name, wlx.MaxClosureArgs)
 		}
 		if i >= len(args) {
 			return wlx.Object{}, fmt.Errorf("wlx/sys: %s missing arg %d", msg.Name, i)
@@ -300,12 +320,12 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 		a := args[i]
 		switch typ {
 		case 'i', 'u', 'f':
-			rawArgs[i] = uint64(uint32(a.U64))
+			sc.rawArgs[i] = uint64(uint32(a.U64))
 		case 'h':
 			if a.FD() < 0 {
 				return wlx.Object{}, fmt.Errorf("wlx/sys: %s arg %d: invalid fd %d", msg.Name, i, a.FD())
 			}
-			rawArgs[i] = uint64(uint32(a.U64))
+			sc.rawArgs[i] = uint64(uint32(a.U64))
 		case 'o':
 			p := a.Obj.RawPtr()
 			if p == 0 {
@@ -315,35 +335,46 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 			} else if !c.isLiveObject(a.Obj, dpy) {
 				return wlx.Object{}, wlx.ErrDestroyed
 			}
-			rawArgs[i] = uint64(p)
+			sc.rawArgs[i] = uint64(p)
 		case 'n':
 			if newIface == nil {
 				return wlx.Object{}, fmt.Errorf("wlx/sys: %s requires non-nil newIface for new_id arg", msg.Name)
 			}
-			rawArgs[i] = 0 // filled by libwayland-client
+			sc.rawArgs[i] = 0 // filled by libwayland-client
 		case 's':
 			if !a.HasStr {
 				if !nullable {
 					return wlx.Object{}, fmt.Errorf("wlx/sys: %s arg %d: null string for non-nullable argument", msg.Name, i)
 				}
+				sc.rawArgs[i] = 0
 			} else {
 				if strings.IndexByte(a.Str, 0) >= 0 {
 					return wlx.Object{}, fmt.Errorf("wlx/sys: %s arg %d: string contains embedded NUL byte", msg.Name, i)
 				}
-				cs := cstring(a.Str)
-				keepBytes = append(keepBytes, cs)
-				rawArgs[i] = uint64(uintptr(unsafe.Pointer(&cs[0])))
+				if need := len(a.Str) + 1; strOff+need <= len(sc.strBuf) {
+					dst := sc.strBuf[strOff : strOff+need]
+					copy(dst, a.Str)
+					dst[len(a.Str)] = 0
+					sc.rawArgs[i] = uint64(uintptr(unsafe.Pointer(&dst[0])))
+					strOff += need
+				} else {
+					cs := cstring(a.Str)
+					keepBytes = append(keepBytes, cs)
+					sc.rawArgs[i] = uint64(uintptr(unsafe.Pointer(&cs[0])))
+				}
 			}
 		case 'a':
-			arr := &arrBuf[arrIdx]
+			arr := &sc.arrBuf[arrIdx]
 			arrIdx++
 			arr.size = uintptr(len(a.Bytes))
 			arr.alloc = uintptr(len(a.Bytes))
 			if len(a.Bytes) > 0 {
 				arr.data = uintptr(unsafe.Pointer(&a.Bytes[0]))
 				keepBytes = append(keepBytes, a.Bytes)
+			} else {
+				arr.data = 0
 			}
-			rawArgs[i] = uint64(uintptr(unsafe.Pointer(arr)))
+			sc.rawArgs[i] = uint64(uintptr(unsafe.Pointer(arr)))
 		}
 		i++
 	}
@@ -351,9 +382,8 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 		return wlx.Object{}, fmt.Errorf("wlx/sys: %s expects %d args, got %d", msg.Name, i, len(args))
 	}
 
-	var argsPtr unsafe.Pointer
 	if i > 0 {
-		argsPtr = unsafe.Pointer(&rawArgs[0])
+		argsPtr = unsafe.Pointer(&sc.rawArgs[0])
 	}
 
 	var wlFlags uint32
@@ -375,8 +405,7 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 	cNewIface := cInterfacePtr(newIface)
 	newProxy := wlProxyMarshalArrayFlags(proxy, uint32(opcode), cNewIface, ver, wlFlags, argsPtr)
 	runtime.KeepAlive(keepBytes)
-	runtime.KeepAlive(&arrBuf)
-	runtime.KeepAlive(&rawArgs)
+	runtime.KeepAlive(sc)
 
 	if newIface != nil {
 		if newProxy == 0 {

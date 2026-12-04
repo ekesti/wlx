@@ -370,8 +370,10 @@ type Display struct {
 func DisplayFromObject(o wlx.Object) Display { return Display{Object: o} }
 
 func (p Display) Sync() (Callback, error) {
-	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(0, &CallbackInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	obj, err := p.Marshal(0, &CallbackInterface, p.Version(), args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return Callback{}, err
 	}
@@ -379,8 +381,10 @@ func (p Display) Sync() (Callback, error) {
 }
 
 func (p Display) GetRegistry() (Registry, error) {
-	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(1, &RegistryInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	obj, err := p.Marshal(1, &RegistryInterface, p.Version(), args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return Registry{}, err
 	}
@@ -417,8 +421,14 @@ func (p Registry) Bind(name uint32, iface *wlx.InterfaceDesc, version uint32) (w
 	if iface == nil {
 		return wlx.Object{}, wlx.ErrUnsupported
 	}
-	args := [4]wlx.Arg{wlx.UintArg(name), wlx.StringArg(iface.Name), wlx.UintArg(version), wlx.NewIDArg()}
-	return p.Marshal(0, iface, version, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(name)
+	args[1] = wlx.StringArg(iface.Name)
+	args[2] = wlx.UintArg(version)
+	args[3] = wlx.NewIDArg()
+	obj, err := p.Marshal(0, iface, version, args[:4])
+	wlx.ReleaseArgs(args, 4)
+	return obj, err
 }
 
 type RegistryListener struct {
@@ -469,8 +479,10 @@ type Compositor struct {
 func CompositorFromObject(o wlx.Object) Compositor { return Compositor{Object: o} }
 
 func (p Compositor) CreateSurface() (Surface, error) {
-	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(0, &SurfaceInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	obj, err := p.Marshal(0, &SurfaceInterface, p.Version(), args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return Surface{}, err
 	}
@@ -478,8 +490,10 @@ func (p Compositor) CreateSurface() (Surface, error) {
 }
 
 func (p Compositor) CreateRegion() (Region, error) {
-	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(1, &RegionInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	obj, err := p.Marshal(1, &RegionInterface, p.Version(), args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return Region{}, err
 	}
@@ -503,8 +517,15 @@ type ShmPool struct {
 func ShmPoolFromObject(o wlx.Object) ShmPool { return ShmPool{Object: o} }
 
 func (p ShmPool) CreateBuffer(offset int32, width int32, height int32, stride int32, format uint32) (Buffer, error) {
-	args := [6]wlx.Arg{wlx.NewIDArg(), wlx.IntArg(offset), wlx.IntArg(width), wlx.IntArg(height), wlx.IntArg(stride), wlx.UintArg(format)}
-	obj, err := p.Marshal(0, &BufferInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.IntArg(offset)
+	args[2] = wlx.IntArg(width)
+	args[3] = wlx.IntArg(height)
+	args[4] = wlx.IntArg(stride)
+	args[5] = wlx.UintArg(format)
+	obj, err := p.Marshal(0, &BufferInterface, p.Version(), args[:6])
+	wlx.ReleaseArgs(args, 6)
 	if err != nil {
 		return Buffer{}, err
 	}
@@ -517,8 +538,10 @@ func (p ShmPool) Destroy() error {
 }
 
 func (p ShmPool) Resize(size int32) error {
-	args := [1]wlx.Arg{wlx.IntArg(size)}
-	_, err := p.Marshal(2, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(size)
+	_, err := p.Marshal(2, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
@@ -686,8 +709,12 @@ type Shm struct {
 func ShmFromObject(o wlx.Object) Shm { return Shm{Object: o} }
 
 func (p Shm) CreatePool(fd int, size int32) (ShmPool, error) {
-	args := [3]wlx.Arg{wlx.NewIDArg(), wlx.FDArg(fd), wlx.IntArg(size)}
-	obj, err := p.Marshal(0, &ShmPoolInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.FDArg(fd)
+	args[2] = wlx.IntArg(size)
+	obj, err := p.Marshal(0, &ShmPoolInterface, p.Version(), args[:3])
+	wlx.ReleaseArgs(args, 3)
 	if err != nil {
 		return ShmPool{}, err
 	}
@@ -754,14 +781,20 @@ type DataOffer struct {
 func DataOfferFromObject(o wlx.Object) DataOffer { return DataOffer{Object: o} }
 
 func (p DataOffer) Accept(serial uint32, mimeType *string) error {
-	args := [2]wlx.Arg{wlx.UintArg(serial), wlx.OptStringArg(mimeType)}
-	_, err := p.Marshal(0, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(serial)
+	args[1] = wlx.OptStringArg(mimeType)
+	_, err := p.Marshal(0, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
 func (p DataOffer) Receive(mimeType string, fd int) error {
-	args := [2]wlx.Arg{wlx.StringArg(mimeType), wlx.FDArg(fd)}
-	_, err := p.Marshal(1, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.StringArg(mimeType)
+	args[1] = wlx.FDArg(fd)
+	_, err := p.Marshal(1, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
@@ -776,8 +809,11 @@ func (p DataOffer) Finish() error {
 }
 
 func (p DataOffer) SetActions(dndActions uint32, preferredAction uint32) error {
-	args := [2]wlx.Arg{wlx.UintArg(dndActions), wlx.UintArg(preferredAction)}
-	_, err := p.Marshal(4, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(dndActions)
+	args[1] = wlx.UintArg(preferredAction)
+	_, err := p.Marshal(4, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
@@ -818,8 +854,10 @@ type DataSource struct {
 func DataSourceFromObject(o wlx.Object) DataSource { return DataSource{Object: o} }
 
 func (p DataSource) Offer(mimeType string) error {
-	args := [1]wlx.Arg{wlx.StringArg(mimeType)}
-	_, err := p.Marshal(0, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.StringArg(mimeType)
+	_, err := p.Marshal(0, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
@@ -829,8 +867,10 @@ func (p DataSource) Destroy() error {
 }
 
 func (p DataSource) SetActions(dndActions uint32) error {
-	args := [1]wlx.Arg{wlx.UintArg(dndActions)}
-	_, err := p.Marshal(2, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(dndActions)
+	_, err := p.Marshal(2, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
@@ -888,14 +928,22 @@ type DataDevice struct {
 func DataDeviceFromObject(o wlx.Object) DataDevice { return DataDevice{Object: o} }
 
 func (p DataDevice) StartDrag(source DataSource, origin Surface, icon Surface, serial uint32) error {
-	args := [4]wlx.Arg{wlx.ObjectArg(source.Object), wlx.ObjectArg(origin.Object), wlx.ObjectArg(icon.Object), wlx.UintArg(serial)}
-	_, err := p.Marshal(0, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(source.Object)
+	args[1] = wlx.ObjectArg(origin.Object)
+	args[2] = wlx.ObjectArg(icon.Object)
+	args[3] = wlx.UintArg(serial)
+	_, err := p.Marshal(0, nil, 0, args[:4])
+	wlx.ReleaseArgs(args, 4)
 	return err
 }
 
 func (p DataDevice) SetSelection(source DataSource, serial uint32) error {
-	args := [2]wlx.Arg{wlx.ObjectArg(source.Object), wlx.UintArg(serial)}
-	_, err := p.Marshal(1, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(source.Object)
+	args[1] = wlx.UintArg(serial)
+	_, err := p.Marshal(1, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
@@ -958,8 +1006,10 @@ type DataDeviceManager struct {
 func DataDeviceManagerFromObject(o wlx.Object) DataDeviceManager { return DataDeviceManager{Object: o} }
 
 func (p DataDeviceManager) CreateDataSource() (DataSource, error) {
-	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(0, &DataSourceInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	obj, err := p.Marshal(0, &DataSourceInterface, p.Version(), args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return DataSource{}, err
 	}
@@ -967,8 +1017,11 @@ func (p DataDeviceManager) CreateDataSource() (DataSource, error) {
 }
 
 func (p DataDeviceManager) GetDataDevice(seat Seat) (DataDevice, error) {
-	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(seat.Object)}
-	obj, err := p.Marshal(1, &DataDeviceInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.ObjectArg(seat.Object)
+	obj, err := p.Marshal(1, &DataDeviceInterface, p.Version(), args[:2])
+	wlx.ReleaseArgs(args, 2)
 	if err != nil {
 		return DataDevice{}, err
 	}
@@ -991,8 +1044,11 @@ type Shell struct {
 func ShellFromObject(o wlx.Object) Shell { return Shell{Object: o} }
 
 func (p Shell) GetShellSurface(surface Surface) (ShellSurface, error) {
-	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(surface.Object)}
-	obj, err := p.Marshal(0, &ShellSurfaceInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.ObjectArg(surface.Object)
+	obj, err := p.Marshal(0, &ShellSurfaceInterface, p.Version(), args[:2])
+	wlx.ReleaseArgs(args, 2)
 	if err != nil {
 		return ShellSurface{}, err
 	}
@@ -1029,20 +1085,29 @@ type ShellSurface struct {
 func ShellSurfaceFromObject(o wlx.Object) ShellSurface { return ShellSurface{Object: o} }
 
 func (p ShellSurface) Pong(serial uint32) error {
-	args := [1]wlx.Arg{wlx.UintArg(serial)}
-	_, err := p.Marshal(0, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(serial)
+	_, err := p.Marshal(0, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
 func (p ShellSurface) Move(seat Seat, serial uint32) error {
-	args := [2]wlx.Arg{wlx.ObjectArg(seat.Object), wlx.UintArg(serial)}
-	_, err := p.Marshal(1, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(seat.Object)
+	args[1] = wlx.UintArg(serial)
+	_, err := p.Marshal(1, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
 func (p ShellSurface) Resize(seat Seat, serial uint32, edges uint32) error {
-	args := [3]wlx.Arg{wlx.ObjectArg(seat.Object), wlx.UintArg(serial), wlx.UintArg(edges)}
-	_, err := p.Marshal(2, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(seat.Object)
+	args[1] = wlx.UintArg(serial)
+	args[2] = wlx.UintArg(edges)
+	_, err := p.Marshal(2, nil, 0, args[:3])
+	wlx.ReleaseArgs(args, 3)
 	return err
 }
 
@@ -1052,38 +1117,60 @@ func (p ShellSurface) SetToplevel() error {
 }
 
 func (p ShellSurface) SetTransient(parent Surface, x int32, y int32, flags uint32) error {
-	args := [4]wlx.Arg{wlx.ObjectArg(parent.Object), wlx.IntArg(x), wlx.IntArg(y), wlx.UintArg(flags)}
-	_, err := p.Marshal(4, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(parent.Object)
+	args[1] = wlx.IntArg(x)
+	args[2] = wlx.IntArg(y)
+	args[3] = wlx.UintArg(flags)
+	_, err := p.Marshal(4, nil, 0, args[:4])
+	wlx.ReleaseArgs(args, 4)
 	return err
 }
 
 func (p ShellSurface) SetFullscreen(method uint32, framerate uint32, output Output) error {
-	args := [3]wlx.Arg{wlx.UintArg(method), wlx.UintArg(framerate), wlx.ObjectArg(output.Object)}
-	_, err := p.Marshal(5, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(method)
+	args[1] = wlx.UintArg(framerate)
+	args[2] = wlx.ObjectArg(output.Object)
+	_, err := p.Marshal(5, nil, 0, args[:3])
+	wlx.ReleaseArgs(args, 3)
 	return err
 }
 
 func (p ShellSurface) SetPopup(seat Seat, serial uint32, parent Surface, x int32, y int32, flags uint32) error {
-	args := [6]wlx.Arg{wlx.ObjectArg(seat.Object), wlx.UintArg(serial), wlx.ObjectArg(parent.Object), wlx.IntArg(x), wlx.IntArg(y), wlx.UintArg(flags)}
-	_, err := p.Marshal(6, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(seat.Object)
+	args[1] = wlx.UintArg(serial)
+	args[2] = wlx.ObjectArg(parent.Object)
+	args[3] = wlx.IntArg(x)
+	args[4] = wlx.IntArg(y)
+	args[5] = wlx.UintArg(flags)
+	_, err := p.Marshal(6, nil, 0, args[:6])
+	wlx.ReleaseArgs(args, 6)
 	return err
 }
 
 func (p ShellSurface) SetMaximized(output Output) error {
-	args := [1]wlx.Arg{wlx.ObjectArg(output.Object)}
-	_, err := p.Marshal(7, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(output.Object)
+	_, err := p.Marshal(7, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
 func (p ShellSurface) SetTitle(title string) error {
-	args := [1]wlx.Arg{wlx.StringArg(title)}
-	_, err := p.Marshal(8, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.StringArg(title)
+	_, err := p.Marshal(8, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
 func (p ShellSurface) SetClass(class string) error {
-	args := [1]wlx.Arg{wlx.StringArg(class)}
-	_, err := p.Marshal(9, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.StringArg(class)
+	_, err := p.Marshal(9, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
@@ -1133,20 +1220,31 @@ func (p Surface) Destroy() error {
 }
 
 func (p Surface) Attach(buffer Buffer, x int32, y int32) error {
-	args := [3]wlx.Arg{wlx.ObjectArg(buffer.Object), wlx.IntArg(x), wlx.IntArg(y)}
-	_, err := p.Marshal(1, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(buffer.Object)
+	args[1] = wlx.IntArg(x)
+	args[2] = wlx.IntArg(y)
+	_, err := p.Marshal(1, nil, 0, args[:3])
+	wlx.ReleaseArgs(args, 3)
 	return err
 }
 
 func (p Surface) Damage(x int32, y int32, width int32, height int32) error {
-	args := [4]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y), wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(2, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(x)
+	args[1] = wlx.IntArg(y)
+	args[2] = wlx.IntArg(width)
+	args[3] = wlx.IntArg(height)
+	_, err := p.Marshal(2, nil, 0, args[:4])
+	wlx.ReleaseArgs(args, 4)
 	return err
 }
 
 func (p Surface) Frame() (Callback, error) {
-	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(3, &CallbackInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	obj, err := p.Marshal(3, &CallbackInterface, p.Version(), args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return Callback{}, err
 	}
@@ -1154,14 +1252,18 @@ func (p Surface) Frame() (Callback, error) {
 }
 
 func (p Surface) SetOpaqueRegion(region Region) error {
-	args := [1]wlx.Arg{wlx.ObjectArg(region.Object)}
-	_, err := p.Marshal(4, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(region.Object)
+	_, err := p.Marshal(4, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
 func (p Surface) SetInputRegion(region Region) error {
-	args := [1]wlx.Arg{wlx.ObjectArg(region.Object)}
-	_, err := p.Marshal(5, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(region.Object)
+	_, err := p.Marshal(5, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
@@ -1171,32 +1273,46 @@ func (p Surface) Commit() error {
 }
 
 func (p Surface) SetBufferTransform(transform int32) error {
-	args := [1]wlx.Arg{wlx.IntArg(transform)}
-	_, err := p.Marshal(7, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(transform)
+	_, err := p.Marshal(7, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
 func (p Surface) SetBufferScale(scale int32) error {
-	args := [1]wlx.Arg{wlx.IntArg(scale)}
-	_, err := p.Marshal(8, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(scale)
+	_, err := p.Marshal(8, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
 func (p Surface) DamageBuffer(x int32, y int32, width int32, height int32) error {
-	args := [4]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y), wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(9, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(x)
+	args[1] = wlx.IntArg(y)
+	args[2] = wlx.IntArg(width)
+	args[3] = wlx.IntArg(height)
+	_, err := p.Marshal(9, nil, 0, args[:4])
+	wlx.ReleaseArgs(args, 4)
 	return err
 }
 
 func (p Surface) Offset(x int32, y int32) error {
-	args := [2]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y)}
-	_, err := p.Marshal(10, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(x)
+	args[1] = wlx.IntArg(y)
+	_, err := p.Marshal(10, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
 func (p Surface) GetRelease() (Callback, error) {
-	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(11, &CallbackInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	obj, err := p.Marshal(11, &CallbackInterface, p.Version(), args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return Callback{}, err
 	}
@@ -1250,8 +1366,10 @@ type Seat struct {
 func SeatFromObject(o wlx.Object) Seat { return Seat{Object: o} }
 
 func (p Seat) GetPointer() (Pointer, error) {
-	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(0, &PointerInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	obj, err := p.Marshal(0, &PointerInterface, p.Version(), args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return Pointer{}, err
 	}
@@ -1259,8 +1377,10 @@ func (p Seat) GetPointer() (Pointer, error) {
 }
 
 func (p Seat) GetKeyboard() (Keyboard, error) {
-	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(1, &KeyboardInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	obj, err := p.Marshal(1, &KeyboardInterface, p.Version(), args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return Keyboard{}, err
 	}
@@ -1268,8 +1388,10 @@ func (p Seat) GetKeyboard() (Keyboard, error) {
 }
 
 func (p Seat) GetTouch() (Touch, error) {
-	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(2, &TouchInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	obj, err := p.Marshal(2, &TouchInterface, p.Version(), args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return Touch{}, err
 	}
@@ -1334,8 +1456,13 @@ type Pointer struct {
 func PointerFromObject(o wlx.Object) Pointer { return Pointer{Object: o} }
 
 func (p Pointer) SetCursor(serial uint32, surface Surface, hotspotX int32, hotspotY int32) error {
-	args := [4]wlx.Arg{wlx.UintArg(serial), wlx.ObjectArg(surface.Object), wlx.IntArg(hotspotX), wlx.IntArg(hotspotY)}
-	_, err := p.Marshal(0, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(serial)
+	args[1] = wlx.ObjectArg(surface.Object)
+	args[2] = wlx.IntArg(hotspotX)
+	args[3] = wlx.IntArg(hotspotY)
+	_, err := p.Marshal(0, nil, 0, args[:4])
+	wlx.ReleaseArgs(args, 4)
 	return err
 }
 
@@ -1622,14 +1749,24 @@ func (p Region) Destroy() error {
 }
 
 func (p Region) Add(x int32, y int32, width int32, height int32) error {
-	args := [4]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y), wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(1, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(x)
+	args[1] = wlx.IntArg(y)
+	args[2] = wlx.IntArg(width)
+	args[3] = wlx.IntArg(height)
+	_, err := p.Marshal(1, nil, 0, args[:4])
+	wlx.ReleaseArgs(args, 4)
 	return err
 }
 
 func (p Region) Subtract(x int32, y int32, width int32, height int32) error {
-	args := [4]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y), wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(2, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(x)
+	args[1] = wlx.IntArg(y)
+	args[2] = wlx.IntArg(width)
+	args[3] = wlx.IntArg(height)
+	_, err := p.Marshal(2, nil, 0, args[:4])
+	wlx.ReleaseArgs(args, 4)
 	return err
 }
 
@@ -1650,8 +1787,12 @@ func (p Subcompositor) Destroy() error {
 }
 
 func (p Subcompositor) GetSubsurface(surface Surface, parent Surface) (Subsurface, error) {
-	args := [3]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(surface.Object), wlx.ObjectArg(parent.Object)}
-	obj, err := p.Marshal(1, &SubsurfaceInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.ObjectArg(surface.Object)
+	args[2] = wlx.ObjectArg(parent.Object)
+	obj, err := p.Marshal(1, &SubsurfaceInterface, p.Version(), args[:3])
+	wlx.ReleaseArgs(args, 3)
 	if err != nil {
 		return Subsurface{}, err
 	}
@@ -1674,20 +1815,27 @@ func (p Subsurface) Destroy() error {
 }
 
 func (p Subsurface) SetPosition(x int32, y int32) error {
-	args := [2]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y)}
-	_, err := p.Marshal(1, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(x)
+	args[1] = wlx.IntArg(y)
+	_, err := p.Marshal(1, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
 func (p Subsurface) PlaceAbove(sibling Surface) error {
-	args := [1]wlx.Arg{wlx.ObjectArg(sibling.Object)}
-	_, err := p.Marshal(2, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(sibling.Object)
+	_, err := p.Marshal(2, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
 func (p Subsurface) PlaceBelow(sibling Surface) error {
-	args := [1]wlx.Arg{wlx.ObjectArg(sibling.Object)}
-	_, err := p.Marshal(3, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(sibling.Object)
+	_, err := p.Marshal(3, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
@@ -1717,13 +1865,18 @@ func (p Fixes) Destroy() error {
 }
 
 func (p Fixes) DestroyRegistry(registry Registry) error {
-	args := [1]wlx.Arg{wlx.ObjectArg(registry.Object)}
-	_, err := p.Marshal(1, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(registry.Object)
+	_, err := p.Marshal(1, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
 func (p Fixes) AckGlobalRemove(registry Registry, name uint32) error {
-	args := [2]wlx.Arg{wlx.ObjectArg(registry.Object), wlx.UintArg(name)}
-	_, err := p.Marshal(2, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(registry.Object)
+	args[1] = wlx.UintArg(name)
+	_, err := p.Marshal(2, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }

@@ -129,26 +129,40 @@ func (p TextInputV3) Disable() error {
 }
 
 func (p TextInputV3) SetSurroundingText(text string, cursor int32, anchor int32) error {
-	args := [3]wlx.Arg{wlx.StringArg(text), wlx.IntArg(cursor), wlx.IntArg(anchor)}
-	_, err := p.Marshal(3, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.StringArg(text)
+	args[1] = wlx.IntArg(cursor)
+	args[2] = wlx.IntArg(anchor)
+	_, err := p.Marshal(3, nil, 0, args[:3])
+	wlx.ReleaseArgs(args, 3)
 	return err
 }
 
 func (p TextInputV3) SetTextChangeCause(cause uint32) error {
-	args := [1]wlx.Arg{wlx.UintArg(cause)}
-	_, err := p.Marshal(4, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(cause)
+	_, err := p.Marshal(4, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
 func (p TextInputV3) SetContentType(hint uint32, purpose uint32) error {
-	args := [2]wlx.Arg{wlx.UintArg(hint), wlx.UintArg(purpose)}
-	_, err := p.Marshal(5, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(hint)
+	args[1] = wlx.UintArg(purpose)
+	_, err := p.Marshal(5, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
 func (p TextInputV3) SetCursorRectangle(x int32, y int32, width int32, height int32) error {
-	args := [4]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y), wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(6, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(x)
+	args[1] = wlx.IntArg(y)
+	args[2] = wlx.IntArg(width)
+	args[3] = wlx.IntArg(height)
+	_, err := p.Marshal(6, nil, 0, args[:4])
+	wlx.ReleaseArgs(args, 4)
 	return err
 }
 
@@ -158,8 +172,10 @@ func (p TextInputV3) Commit() error {
 }
 
 func (p TextInputV3) SetAvailableActions(availableActions []byte) error {
-	args := [1]wlx.Arg{wlx.ArrayArg(availableActions)}
-	_, err := p.Marshal(8, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ArrayArg(availableActions)
+	_, err := p.Marshal(8, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
@@ -242,8 +258,11 @@ func (p TextInputManagerV3) Destroy() error {
 }
 
 func (p TextInputManagerV3) GetTextInput(seat core.Seat) (TextInputV3, error) {
-	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(seat.Object)}
-	obj, err := p.Marshal(1, &TextInputV3Interface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.ObjectArg(seat.Object)
+	obj, err := p.Marshal(1, &TextInputV3Interface, p.Version(), args[:2])
+	wlx.ReleaseArgs(args, 2)
 	if err != nil {
 		return TextInputV3{}, err
 	}

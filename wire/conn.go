@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
+	"unsafe"
 
 	"github.com/ekesti/wlx"
 	"golang.org/x/sys/unix"
@@ -28,8 +30,6 @@ const (
 	maxFDsPerSendmsg = 28
 	recvFDBufCap     = 64
 	recvByteBufSize  = 16 * 1024
-	// Matches libwayland's WL_CLOSURE_MAX_ARGS.
-	maxClosureArgs = 20
 )
 
 func init() {
@@ -78,6 +78,11 @@ type Conn struct {
 
 	recvBuf [recvByteBufSize]byte
 	recvOOB []byte
+
+	sendIov [1]unix.Iovec
+	sendMsg unix.Msghdr
+	recvIov [1]unix.Iovec
+	recvMsg unix.Msghdr
 }
 
 // Connect opens a Wayland connection according to the Wayland spec:
@@ -403,7 +408,7 @@ func (c *Conn) Flush() error {
 			sendBytes = sendBytes[:limit]
 		}
 
-		n, err := unix.SendmsgN(c.fd, sendBytes, oob, nil, unix.MSG_NOSIGNAL|unix.MSG_DONTWAIT)
+		n, err := c.sendmsgLocked(sendBytes, oob)
 		if err != nil {
 			if errors.Is(err, unix.EINTR) {
 				continue
@@ -480,6 +485,45 @@ func (c *Conn) PrepareRead() (bool, error) {
 
 func (c *Conn) CancelRead() {}
 
+func (c *Conn) sendmsgLocked(p, oob []byte) (int, error) {
+	c.sendMsg = unix.Msghdr{}
+	if len(p) > 0 {
+		c.sendIov[0].Base = &p[0]
+		c.sendIov[0].SetLen(len(p))
+		c.sendMsg.Iov = &c.sendIov[0]
+		c.sendMsg.Iovlen = 1
+	}
+	if len(oob) > 0 {
+		c.sendMsg.Control = &oob[0]
+		c.sendMsg.SetControllen(len(oob))
+	}
+	n, _, errno := unix.Syscall(unix.SYS_SENDMSG, uintptr(c.fd), uintptr(unsafe.Pointer(&c.sendMsg)), unix.MSG_NOSIGNAL|unix.MSG_DONTWAIT)
+	runtime.KeepAlive(p)
+	runtime.KeepAlive(oob)
+	c.sendIov[0].Base = nil
+	c.sendMsg.Control = nil
+	if errno != 0 {
+		return 0, errno
+	}
+	return int(n), nil
+}
+
+func (c *Conn) recvmsgLocked() (n, oobn, flags int, err error) {
+	c.recvIov[0].Base = &c.recvBuf[0]
+	c.recvIov[0].SetLen(len(c.recvBuf))
+	c.recvMsg = unix.Msghdr{
+		Iov:     &c.recvIov[0],
+		Iovlen:  1,
+		Control: &c.recvOOB[0],
+	}
+	c.recvMsg.SetControllen(len(c.recvOOB))
+	r, _, errno := unix.Syscall(unix.SYS_RECVMSG, uintptr(c.fd), uintptr(unsafe.Pointer(&c.recvMsg)), unix.MSG_CMSG_CLOEXEC|unix.MSG_DONTWAIT)
+	if errno != 0 {
+		return 0, 0, 0, errno
+	}
+	return int(r), int(c.recvMsg.Controllen), int(c.recvMsg.Flags), nil
+}
+
 // ReadEvents drains all currently available bytes and ancillary FDs from the socket.
 func (c *Conn) ReadEvents() error {
 	c.mu.Lock()
@@ -490,7 +534,7 @@ func (c *Conn) ReadEvents() error {
 			return err
 		}
 
-		n, oobn, flags, _, err := unix.Recvmsg(c.fd, c.recvBuf[:], c.recvOOB, unix.MSG_CMSG_CLOEXEC|unix.MSG_DONTWAIT)
+		n, oobn, flags, err := c.recvmsgLocked()
 		if err != nil {
 			if errors.Is(err, unix.EINTR) {
 				continue
@@ -619,13 +663,15 @@ func (c *Conn) nextEvent(argsDst []wlx.Arg) (pendingEvent, bool, error) {
 
 // DispatchPending dispatches all complete queued events without blocking on I/O.
 func (c *Conn) DispatchPending() error {
+	argsBuf := wlx.AcquireArgs()
 	for {
-		var argsBuf [maxClosureArgs]wlx.Arg
 		ev, ok, err := c.nextEvent(argsBuf[:])
 		if err != nil {
+			wlx.ReleaseArgs(argsBuf, 0)
 			return err
 		}
 		if !ok {
+			wlx.ReleaseArgs(argsBuf, 0)
 			return nil
 		}
 		if ev.handler != nil {
@@ -633,6 +679,7 @@ func (c *Conn) DispatchPending() error {
 		} else {
 			wlx.CloseEventFDs(ev.sig, argsBuf[:ev.nArgs])
 		}
+		clear(argsBuf[:ev.nArgs])
 	}
 }
 
@@ -683,27 +730,57 @@ func (c *Conn) handleDisplayEventLocked(opcode uint16, payload []byte) error {
 	}
 }
 
+type roundtripWaiter struct {
+	done bool
+	pfd  [1]unix.PollFd
+	fn   wlx.EventHandler
+}
+
+var roundtripPool = sync.Pool{
+	New: func() any {
+		w := &roundtripWaiter{}
+		w.fn = func(opcode uint16, _ []wlx.Arg) {
+			if opcode == 0 {
+				w.done = true
+			}
+		}
+		return w
+	},
+}
+
 // Roundtrip sends wl_display.sync and dispatches until the server replies.
 func (c *Conn) Roundtrip() error {
-	cb, err := c.Marshal(c.Display(), 0, &wlx.CoreCallbackDesc, 1, []wlx.Arg{wlx.NewIDArg()})
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	cb, err := c.Marshal(c.Display(), 0, &wlx.CoreCallbackDesc, 1, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return err
 	}
-	done := false
-	c.SetHandler(cb, func(opcode uint16, _ []wlx.Arg) {
-		if opcode == 0 {
-			done = true
-		}
-	})
+
+	w := roundtripPool.Get().(*roundtripWaiter)
+	w.done = false
+	c.SetHandler(cb, w.fn)
+
+	err = c.waitRoundtrip(w)
+	if !w.done {
+		// Detach pooled handler before returning w to the pool on early error.
+		c.SetHandler(cb, nil)
+	}
+	roundtripPool.Put(w)
+	return err
+}
+
+func (c *Conn) waitRoundtrip(w *roundtripWaiter) error {
 	if err := c.Flush(); err != nil {
 		return err
 	}
 
-	for !done {
+	for !w.done {
 		if err := c.DispatchPending(); err != nil {
 			return err
 		}
-		if done {
+		if w.done {
 			return nil
 		}
 		ready, err := c.PrepareRead()
@@ -718,9 +795,9 @@ func (c *Conn) Roundtrip() error {
 			c.CancelRead()
 			return wlx.ErrDisconnected
 		}
-		pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		w.pfd[0] = unix.PollFd{Fd: int32(fd), Events: unix.POLLIN}
 		for {
-			_, perr := unix.Poll(pfd, -1)
+			_, perr := unix.Poll(w.pfd[:], -1)
 			if perr == nil {
 				break
 			}
@@ -730,7 +807,7 @@ func (c *Conn) Roundtrip() error {
 			c.CancelRead()
 			return fmt.Errorf("wlx/wire: roundtrip poll: %w", perr)
 		}
-		if pfd[0].Revents&unix.POLLNVAL != 0 {
+		if w.pfd[0].Revents&unix.POLLNVAL != 0 {
 			c.CancelRead()
 			return wlx.ErrDisconnected
 		}

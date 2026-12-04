@@ -168,8 +168,10 @@ func (p WmBase) Destroy() error {
 }
 
 func (p WmBase) CreatePositioner() (Positioner, error) {
-	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(1, &PositionerInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	obj, err := p.Marshal(1, &PositionerInterface, p.Version(), args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return Positioner{}, err
 	}
@@ -177,8 +179,11 @@ func (p WmBase) CreatePositioner() (Positioner, error) {
 }
 
 func (p WmBase) GetXdgSurface(surface core.Surface) (Surface, error) {
-	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(surface.Object)}
-	obj, err := p.Marshal(2, &SurfaceInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.ObjectArg(surface.Object)
+	obj, err := p.Marshal(2, &SurfaceInterface, p.Version(), args[:2])
+	wlx.ReleaseArgs(args, 2)
 	if err != nil {
 		return Surface{}, err
 	}
@@ -186,8 +191,10 @@ func (p WmBase) GetXdgSurface(surface core.Surface) (Surface, error) {
 }
 
 func (p WmBase) Pong(serial uint32) error {
-	args := [1]wlx.Arg{wlx.UintArg(serial)}
-	_, err := p.Marshal(3, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(serial)
+	_, err := p.Marshal(3, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
@@ -256,38 +263,55 @@ func (p Positioner) Destroy() error {
 }
 
 func (p Positioner) SetSize(width int32, height int32) error {
-	args := [2]wlx.Arg{wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(1, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(width)
+	args[1] = wlx.IntArg(height)
+	_, err := p.Marshal(1, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
 func (p Positioner) SetAnchorRect(x int32, y int32, width int32, height int32) error {
-	args := [4]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y), wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(2, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(x)
+	args[1] = wlx.IntArg(y)
+	args[2] = wlx.IntArg(width)
+	args[3] = wlx.IntArg(height)
+	_, err := p.Marshal(2, nil, 0, args[:4])
+	wlx.ReleaseArgs(args, 4)
 	return err
 }
 
 func (p Positioner) SetAnchor(anchor uint32) error {
-	args := [1]wlx.Arg{wlx.UintArg(anchor)}
-	_, err := p.Marshal(3, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(anchor)
+	_, err := p.Marshal(3, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
 func (p Positioner) SetGravity(gravity uint32) error {
-	args := [1]wlx.Arg{wlx.UintArg(gravity)}
-	_, err := p.Marshal(4, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(gravity)
+	_, err := p.Marshal(4, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
 func (p Positioner) SetConstraintAdjustment(constraintAdjustment uint32) error {
-	args := [1]wlx.Arg{wlx.UintArg(constraintAdjustment)}
-	_, err := p.Marshal(5, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(constraintAdjustment)
+	_, err := p.Marshal(5, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
 func (p Positioner) SetOffset(x int32, y int32) error {
-	args := [2]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y)}
-	_, err := p.Marshal(6, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(x)
+	args[1] = wlx.IntArg(y)
+	_, err := p.Marshal(6, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
@@ -297,14 +321,19 @@ func (p Positioner) SetReactive() error {
 }
 
 func (p Positioner) SetParentSize(parentWidth int32, parentHeight int32) error {
-	args := [2]wlx.Arg{wlx.IntArg(parentWidth), wlx.IntArg(parentHeight)}
-	_, err := p.Marshal(8, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(parentWidth)
+	args[1] = wlx.IntArg(parentHeight)
+	_, err := p.Marshal(8, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
 func (p Positioner) SetParentConfigure(serial uint32) error {
-	args := [1]wlx.Arg{wlx.UintArg(serial)}
-	_, err := p.Marshal(9, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(serial)
+	_, err := p.Marshal(9, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
@@ -329,8 +358,10 @@ func (p Surface) Destroy() error {
 }
 
 func (p Surface) GetToplevel() (Toplevel, error) {
-	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(1, &ToplevelInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	obj, err := p.Marshal(1, &ToplevelInterface, p.Version(), args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return Toplevel{}, err
 	}
@@ -338,8 +369,12 @@ func (p Surface) GetToplevel() (Toplevel, error) {
 }
 
 func (p Surface) GetPopup(parent Surface, positioner Positioner) (Popup, error) {
-	args := [3]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(parent.Object), wlx.ObjectArg(positioner.Object)}
-	obj, err := p.Marshal(2, &PopupInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.ObjectArg(parent.Object)
+	args[2] = wlx.ObjectArg(positioner.Object)
+	obj, err := p.Marshal(2, &PopupInterface, p.Version(), args[:3])
+	wlx.ReleaseArgs(args, 3)
 	if err != nil {
 		return Popup{}, err
 	}
@@ -347,14 +382,21 @@ func (p Surface) GetPopup(parent Surface, positioner Positioner) (Popup, error) 
 }
 
 func (p Surface) SetWindowGeometry(x int32, y int32, width int32, height int32) error {
-	args := [4]wlx.Arg{wlx.IntArg(x), wlx.IntArg(y), wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(3, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(x)
+	args[1] = wlx.IntArg(y)
+	args[2] = wlx.IntArg(width)
+	args[3] = wlx.IntArg(height)
+	_, err := p.Marshal(3, nil, 0, args[:4])
+	wlx.ReleaseArgs(args, 4)
 	return err
 }
 
 func (p Surface) AckConfigure(serial uint32) error {
-	args := [1]wlx.Arg{wlx.UintArg(serial)}
-	_, err := p.Marshal(4, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(serial)
+	_, err := p.Marshal(4, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
@@ -426,50 +468,74 @@ func (p Toplevel) Destroy() error {
 }
 
 func (p Toplevel) SetParent(parent Toplevel) error {
-	args := [1]wlx.Arg{wlx.ObjectArg(parent.Object)}
-	_, err := p.Marshal(1, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(parent.Object)
+	_, err := p.Marshal(1, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
 func (p Toplevel) SetTitle(title string) error {
-	args := [1]wlx.Arg{wlx.StringArg(title)}
-	_, err := p.Marshal(2, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.StringArg(title)
+	_, err := p.Marshal(2, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
 func (p Toplevel) SetAppId(appId string) error {
-	args := [1]wlx.Arg{wlx.StringArg(appId)}
-	_, err := p.Marshal(3, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.StringArg(appId)
+	_, err := p.Marshal(3, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
 func (p Toplevel) ShowWindowMenu(seat core.Seat, serial uint32, x int32, y int32) error {
-	args := [4]wlx.Arg{wlx.ObjectArg(seat.Object), wlx.UintArg(serial), wlx.IntArg(x), wlx.IntArg(y)}
-	_, err := p.Marshal(4, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(seat.Object)
+	args[1] = wlx.UintArg(serial)
+	args[2] = wlx.IntArg(x)
+	args[3] = wlx.IntArg(y)
+	_, err := p.Marshal(4, nil, 0, args[:4])
+	wlx.ReleaseArgs(args, 4)
 	return err
 }
 
 func (p Toplevel) Move(seat core.Seat, serial uint32) error {
-	args := [2]wlx.Arg{wlx.ObjectArg(seat.Object), wlx.UintArg(serial)}
-	_, err := p.Marshal(5, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(seat.Object)
+	args[1] = wlx.UintArg(serial)
+	_, err := p.Marshal(5, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
 func (p Toplevel) Resize(seat core.Seat, serial uint32, edges uint32) error {
-	args := [3]wlx.Arg{wlx.ObjectArg(seat.Object), wlx.UintArg(serial), wlx.UintArg(edges)}
-	_, err := p.Marshal(6, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(seat.Object)
+	args[1] = wlx.UintArg(serial)
+	args[2] = wlx.UintArg(edges)
+	_, err := p.Marshal(6, nil, 0, args[:3])
+	wlx.ReleaseArgs(args, 3)
 	return err
 }
 
 func (p Toplevel) SetMaxSize(width int32, height int32) error {
-	args := [2]wlx.Arg{wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(7, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(width)
+	args[1] = wlx.IntArg(height)
+	_, err := p.Marshal(7, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
 func (p Toplevel) SetMinSize(width int32, height int32) error {
-	args := [2]wlx.Arg{wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(8, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(width)
+	args[1] = wlx.IntArg(height)
+	_, err := p.Marshal(8, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
@@ -484,8 +550,10 @@ func (p Toplevel) UnsetMaximized() error {
 }
 
 func (p Toplevel) SetFullscreen(output core.Output) error {
-	args := [1]wlx.Arg{wlx.ObjectArg(output.Object)}
-	_, err := p.Marshal(11, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(output.Object)
+	_, err := p.Marshal(11, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
@@ -545,14 +613,20 @@ func (p Popup) Destroy() error {
 }
 
 func (p Popup) Grab(seat core.Seat, serial uint32) error {
-	args := [2]wlx.Arg{wlx.ObjectArg(seat.Object), wlx.UintArg(serial)}
-	_, err := p.Marshal(1, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(seat.Object)
+	args[1] = wlx.UintArg(serial)
+	_, err := p.Marshal(1, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
 func (p Popup) Reposition(positioner Positioner, token uint32) error {
-	args := [2]wlx.Arg{wlx.ObjectArg(positioner.Object), wlx.UintArg(token)}
-	_, err := p.Marshal(2, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(positioner.Object)
+	args[1] = wlx.UintArg(token)
+	_, err := p.Marshal(2, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
@@ -593,8 +667,10 @@ func (p ActivationV1) Destroy() error {
 }
 
 func (p ActivationV1) GetActivationToken() (ActivationTokenV1, error) {
-	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(1, &ActivationTokenV1Interface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	obj, err := p.Marshal(1, &ActivationTokenV1Interface, p.Version(), args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return ActivationTokenV1{}, err
 	}
@@ -602,8 +678,11 @@ func (p ActivationV1) GetActivationToken() (ActivationTokenV1, error) {
 }
 
 func (p ActivationV1) Activate(token string, surface core.Surface) error {
-	args := [2]wlx.Arg{wlx.StringArg(token), wlx.ObjectArg(surface.Object)}
-	_, err := p.Marshal(2, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.StringArg(token)
+	args[1] = wlx.ObjectArg(surface.Object)
+	_, err := p.Marshal(2, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
@@ -618,20 +697,27 @@ type ActivationTokenV1 struct {
 func ActivationTokenV1FromObject(o wlx.Object) ActivationTokenV1 { return ActivationTokenV1{Object: o} }
 
 func (p ActivationTokenV1) SetSerial(serial uint32, seat core.Seat) error {
-	args := [2]wlx.Arg{wlx.UintArg(serial), wlx.ObjectArg(seat.Object)}
-	_, err := p.Marshal(0, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(serial)
+	args[1] = wlx.ObjectArg(seat.Object)
+	_, err := p.Marshal(0, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
 func (p ActivationTokenV1) SetAppId(appId string) error {
-	args := [1]wlx.Arg{wlx.StringArg(appId)}
-	_, err := p.Marshal(1, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.StringArg(appId)
+	_, err := p.Marshal(1, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
 func (p ActivationTokenV1) SetSurface(surface core.Surface) error {
-	args := [1]wlx.Arg{wlx.ObjectArg(surface.Object)}
-	_, err := p.Marshal(2, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(surface.Object)
+	_, err := p.Marshal(2, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
@@ -674,8 +760,11 @@ func (p DecorationManagerV1) Destroy() error {
 }
 
 func (p DecorationManagerV1) GetToplevelDecoration(toplevel Toplevel) (ToplevelDecorationV1, error) {
-	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(toplevel.Object)}
-	obj, err := p.Marshal(1, &ToplevelDecorationV1Interface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.ObjectArg(toplevel.Object)
+	obj, err := p.Marshal(1, &ToplevelDecorationV1Interface, p.Version(), args[:2])
+	wlx.ReleaseArgs(args, 2)
 	if err != nil {
 		return ToplevelDecorationV1{}, err
 	}
@@ -708,8 +797,10 @@ func (p ToplevelDecorationV1) Destroy() error {
 }
 
 func (p ToplevelDecorationV1) SetMode(mode uint32) error {
-	args := [1]wlx.Arg{wlx.UintArg(mode)}
-	_, err := p.Marshal(1, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(mode)
+	_, err := p.Marshal(1, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 

@@ -234,8 +234,11 @@ func (p Viewporter) Destroy() error {
 }
 
 func (p Viewporter) GetViewport(surface core.Surface) (Viewport, error) {
-	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(surface.Object)}
-	obj, err := p.Marshal(1, &ViewportInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.ObjectArg(surface.Object)
+	obj, err := p.Marshal(1, &ViewportInterface, p.Version(), args[:2])
+	wlx.ReleaseArgs(args, 2)
 	if err != nil {
 		return Viewport{}, err
 	}
@@ -261,14 +264,22 @@ func (p Viewport) Destroy() error {
 }
 
 func (p Viewport) SetSource(x wlx.Fixed, y wlx.Fixed, width wlx.Fixed, height wlx.Fixed) error {
-	args := [4]wlx.Arg{wlx.FixedArg(x), wlx.FixedArg(y), wlx.FixedArg(width), wlx.FixedArg(height)}
-	_, err := p.Marshal(1, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.FixedArg(x)
+	args[1] = wlx.FixedArg(y)
+	args[2] = wlx.FixedArg(width)
+	args[3] = wlx.FixedArg(height)
+	_, err := p.Marshal(1, nil, 0, args[:4])
+	wlx.ReleaseArgs(args, 4)
 	return err
 }
 
 func (p Viewport) SetDestination(width int32, height int32) error {
-	args := [2]wlx.Arg{wlx.IntArg(width), wlx.IntArg(height)}
-	_, err := p.Marshal(2, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(width)
+	args[1] = wlx.IntArg(height)
+	_, err := p.Marshal(2, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
@@ -290,8 +301,11 @@ func (p FractionalScaleManagerV1) Destroy() error {
 }
 
 func (p FractionalScaleManagerV1) GetFractionalScale(surface core.Surface) (FractionalScaleV1, error) {
-	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(surface.Object)}
-	obj, err := p.Marshal(1, &FractionalScaleV1Interface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.ObjectArg(surface.Object)
+	obj, err := p.Marshal(1, &FractionalScaleV1Interface, p.Version(), args[:2])
+	wlx.ReleaseArgs(args, 2)
 	if err != nil {
 		return FractionalScaleV1{}, err
 	}
@@ -338,8 +352,11 @@ func (p CursorShapeManagerV1) Destroy() error {
 }
 
 func (p CursorShapeManagerV1) GetPointer(pointer core.Pointer) (CursorShapeDeviceV1, error) {
-	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(pointer.Object)}
-	obj, err := p.Marshal(1, &CursorShapeDeviceV1Interface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.ObjectArg(pointer.Object)
+	obj, err := p.Marshal(1, &CursorShapeDeviceV1Interface, p.Version(), args[:2])
+	wlx.ReleaseArgs(args, 2)
 	if err != nil {
 		return CursorShapeDeviceV1{}, err
 	}
@@ -347,8 +364,11 @@ func (p CursorShapeManagerV1) GetPointer(pointer core.Pointer) (CursorShapeDevic
 }
 
 func (p CursorShapeManagerV1) GetTabletToolV2(tabletTool wlx.Object) (CursorShapeDeviceV1, error) {
-	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(tabletTool)}
-	obj, err := p.Marshal(2, &CursorShapeDeviceV1Interface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.ObjectArg(tabletTool)
+	obj, err := p.Marshal(2, &CursorShapeDeviceV1Interface, p.Version(), args[:2])
+	wlx.ReleaseArgs(args, 2)
 	if err != nil {
 		return CursorShapeDeviceV1{}, err
 	}
@@ -412,8 +432,11 @@ func (p CursorShapeDeviceV1) Destroy() error {
 }
 
 func (p CursorShapeDeviceV1) SetShape(serial uint32, shape uint32) error {
-	args := [2]wlx.Arg{wlx.UintArg(serial), wlx.UintArg(shape)}
-	_, err := p.Marshal(1, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.UintArg(serial)
+	args[1] = wlx.UintArg(shape)
+	_, err := p.Marshal(1, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 
@@ -429,8 +452,10 @@ func (p LinuxDmabufV1) Destroy() error {
 }
 
 func (p LinuxDmabufV1) CreateParams() (LinuxBufferParamsV1, error) {
-	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(1, &LinuxBufferParamsV1Interface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	obj, err := p.Marshal(1, &LinuxBufferParamsV1Interface, p.Version(), args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return LinuxBufferParamsV1{}, err
 	}
@@ -438,8 +463,10 @@ func (p LinuxDmabufV1) CreateParams() (LinuxBufferParamsV1, error) {
 }
 
 func (p LinuxDmabufV1) GetDefaultFeedback() (LinuxDmabufFeedbackV1, error) {
-	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(2, &LinuxDmabufFeedbackV1Interface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	obj, err := p.Marshal(2, &LinuxDmabufFeedbackV1Interface, p.Version(), args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return LinuxDmabufFeedbackV1{}, err
 	}
@@ -447,8 +474,11 @@ func (p LinuxDmabufV1) GetDefaultFeedback() (LinuxDmabufFeedbackV1, error) {
 }
 
 func (p LinuxDmabufV1) GetSurfaceFeedback(surface core.Surface) (LinuxDmabufFeedbackV1, error) {
-	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(surface.Object)}
-	obj, err := p.Marshal(3, &LinuxDmabufFeedbackV1Interface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.ObjectArg(surface.Object)
+	obj, err := p.Marshal(3, &LinuxDmabufFeedbackV1Interface, p.Version(), args[:2])
+	wlx.ReleaseArgs(args, 2)
 	if err != nil {
 		return LinuxDmabufFeedbackV1{}, err
 	}
@@ -507,20 +537,38 @@ func (p LinuxBufferParamsV1) Destroy() error {
 }
 
 func (p LinuxBufferParamsV1) Add(fd int, planeIdx uint32, offset uint32, stride uint32, modifierHi uint32, modifierLo uint32) error {
-	args := [6]wlx.Arg{wlx.FDArg(fd), wlx.UintArg(planeIdx), wlx.UintArg(offset), wlx.UintArg(stride), wlx.UintArg(modifierHi), wlx.UintArg(modifierLo)}
-	_, err := p.Marshal(1, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.FDArg(fd)
+	args[1] = wlx.UintArg(planeIdx)
+	args[2] = wlx.UintArg(offset)
+	args[3] = wlx.UintArg(stride)
+	args[4] = wlx.UintArg(modifierHi)
+	args[5] = wlx.UintArg(modifierLo)
+	_, err := p.Marshal(1, nil, 0, args[:6])
+	wlx.ReleaseArgs(args, 6)
 	return err
 }
 
 func (p LinuxBufferParamsV1) Create(width int32, height int32, format uint32, flags uint32) error {
-	args := [4]wlx.Arg{wlx.IntArg(width), wlx.IntArg(height), wlx.UintArg(format), wlx.UintArg(flags)}
-	_, err := p.Marshal(2, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.IntArg(width)
+	args[1] = wlx.IntArg(height)
+	args[2] = wlx.UintArg(format)
+	args[3] = wlx.UintArg(flags)
+	_, err := p.Marshal(2, nil, 0, args[:4])
+	wlx.ReleaseArgs(args, 4)
 	return err
 }
 
 func (p LinuxBufferParamsV1) CreateImmed(width int32, height int32, format uint32, flags uint32) (core.Buffer, error) {
-	args := [5]wlx.Arg{wlx.NewIDArg(), wlx.IntArg(width), wlx.IntArg(height), wlx.UintArg(format), wlx.UintArg(flags)}
-	obj, err := p.Marshal(3, &core.BufferInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.IntArg(width)
+	args[2] = wlx.IntArg(height)
+	args[3] = wlx.UintArg(format)
+	args[4] = wlx.UintArg(flags)
+	obj, err := p.Marshal(3, &core.BufferInterface, p.Version(), args[:5])
+	wlx.ReleaseArgs(args, 5)
 	if err != nil {
 		return core.Buffer{}, err
 	}
@@ -528,8 +576,10 @@ func (p LinuxBufferParamsV1) CreateImmed(width int32, height int32, format uint3
 }
 
 func (p LinuxBufferParamsV1) SetSamplingDevice(device []byte) error {
-	args := [1]wlx.Arg{wlx.ArrayArg(device)}
-	_, err := p.Marshal(4, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ArrayArg(device)
+	_, err := p.Marshal(4, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
@@ -637,8 +687,11 @@ func (p LinuxDrmSyncobjManagerV1) Destroy() error {
 }
 
 func (p LinuxDrmSyncobjManagerV1) GetSurface(surface core.Surface) (LinuxDrmSyncobjSurfaceV1, error) {
-	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(surface.Object)}
-	obj, err := p.Marshal(1, &LinuxDrmSyncobjSurfaceV1Interface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.ObjectArg(surface.Object)
+	obj, err := p.Marshal(1, &LinuxDrmSyncobjSurfaceV1Interface, p.Version(), args[:2])
+	wlx.ReleaseArgs(args, 2)
 	if err != nil {
 		return LinuxDrmSyncobjSurfaceV1{}, err
 	}
@@ -646,8 +699,11 @@ func (p LinuxDrmSyncobjManagerV1) GetSurface(surface core.Surface) (LinuxDrmSync
 }
 
 func (p LinuxDrmSyncobjManagerV1) ImportTimeline(fd int) (LinuxDrmSyncobjTimelineV1, error) {
-	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.FDArg(fd)}
-	obj, err := p.Marshal(2, &LinuxDrmSyncobjTimelineV1Interface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.FDArg(fd)
+	obj, err := p.Marshal(2, &LinuxDrmSyncobjTimelineV1Interface, p.Version(), args[:2])
+	wlx.ReleaseArgs(args, 2)
 	if err != nil {
 		return LinuxDrmSyncobjTimelineV1{}, err
 	}
@@ -690,14 +746,22 @@ func (p LinuxDrmSyncobjSurfaceV1) Destroy() error {
 }
 
 func (p LinuxDrmSyncobjSurfaceV1) SetAcquirePoint(timeline LinuxDrmSyncobjTimelineV1, pointHi uint32, pointLo uint32) error {
-	args := [3]wlx.Arg{wlx.ObjectArg(timeline.Object), wlx.UintArg(pointHi), wlx.UintArg(pointLo)}
-	_, err := p.Marshal(1, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(timeline.Object)
+	args[1] = wlx.UintArg(pointHi)
+	args[2] = wlx.UintArg(pointLo)
+	_, err := p.Marshal(1, nil, 0, args[:3])
+	wlx.ReleaseArgs(args, 3)
 	return err
 }
 
 func (p LinuxDrmSyncobjSurfaceV1) SetReleasePoint(timeline LinuxDrmSyncobjTimelineV1, pointHi uint32, pointLo uint32) error {
-	args := [3]wlx.Arg{wlx.ObjectArg(timeline.Object), wlx.UintArg(pointHi), wlx.UintArg(pointLo)}
-	_, err := p.Marshal(2, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(timeline.Object)
+	args[1] = wlx.UintArg(pointHi)
+	args[2] = wlx.UintArg(pointLo)
+	_, err := p.Marshal(2, nil, 0, args[:3])
+	wlx.ReleaseArgs(args, 3)
 	return err
 }
 
@@ -718,8 +782,11 @@ func (p Presentation) Destroy() error {
 }
 
 func (p Presentation) Feedback(surface core.Surface) (PresentationFeedback, error) {
-	args := [2]wlx.Arg{wlx.ObjectArg(surface.Object), wlx.NewIDArg()}
-	obj, err := p.Marshal(1, &PresentationFeedbackInterface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(surface.Object)
+	args[1] = wlx.NewIDArg()
+	obj, err := p.Marshal(1, &PresentationFeedbackInterface, p.Version(), args[:2])
+	wlx.ReleaseArgs(args, 2)
 	if err != nil {
 		return PresentationFeedback{}, err
 	}
@@ -792,8 +859,10 @@ func DataControlManagerV1FromObject(o wlx.Object) DataControlManagerV1 {
 }
 
 func (p DataControlManagerV1) CreateDataSource() (DataControlSourceV1, error) {
-	args := [1]wlx.Arg{wlx.NewIDArg()}
-	obj, err := p.Marshal(0, &DataControlSourceV1Interface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	obj, err := p.Marshal(0, &DataControlSourceV1Interface, p.Version(), args[:1])
+	wlx.ReleaseArgs(args, 1)
 	if err != nil {
 		return DataControlSourceV1{}, err
 	}
@@ -801,8 +870,11 @@ func (p DataControlManagerV1) CreateDataSource() (DataControlSourceV1, error) {
 }
 
 func (p DataControlManagerV1) GetDataDevice(seat core.Seat) (DataControlDeviceV1, error) {
-	args := [2]wlx.Arg{wlx.NewIDArg(), wlx.ObjectArg(seat.Object)}
-	obj, err := p.Marshal(1, &DataControlDeviceV1Interface, p.Version(), args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.NewIDArg()
+	args[1] = wlx.ObjectArg(seat.Object)
+	obj, err := p.Marshal(1, &DataControlDeviceV1Interface, p.Version(), args[:2])
+	wlx.ReleaseArgs(args, 2)
 	if err != nil {
 		return DataControlDeviceV1{}, err
 	}
@@ -827,8 +899,10 @@ func DataControlDeviceV1FromObject(o wlx.Object) DataControlDeviceV1 {
 }
 
 func (p DataControlDeviceV1) SetSelection(source DataControlSourceV1) error {
-	args := [1]wlx.Arg{wlx.ObjectArg(source.Object)}
-	_, err := p.Marshal(0, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(source.Object)
+	_, err := p.Marshal(0, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
@@ -838,8 +912,10 @@ func (p DataControlDeviceV1) Destroy() error {
 }
 
 func (p DataControlDeviceV1) SetPrimarySelection(source DataControlSourceV1) error {
-	args := [1]wlx.Arg{wlx.ObjectArg(source.Object)}
-	_, err := p.Marshal(2, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.ObjectArg(source.Object)
+	_, err := p.Marshal(2, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
@@ -886,8 +962,10 @@ func DataControlSourceV1FromObject(o wlx.Object) DataControlSourceV1 {
 }
 
 func (p DataControlSourceV1) Offer(mimeType string) error {
-	args := [1]wlx.Arg{wlx.StringArg(mimeType)}
-	_, err := p.Marshal(0, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.StringArg(mimeType)
+	_, err := p.Marshal(0, nil, 0, args[:1])
+	wlx.ReleaseArgs(args, 1)
 	return err
 }
 
@@ -927,8 +1005,11 @@ func DataControlOfferV1FromObject(o wlx.Object) DataControlOfferV1 {
 }
 
 func (p DataControlOfferV1) Receive(mimeType string, fd int) error {
-	args := [2]wlx.Arg{wlx.StringArg(mimeType), wlx.FDArg(fd)}
-	_, err := p.Marshal(0, nil, 0, args[:])
+	args := wlx.AcquireArgs()
+	args[0] = wlx.StringArg(mimeType)
+	args[1] = wlx.FDArg(fd)
+	_, err := p.Marshal(0, nil, 0, args[:2])
+	wlx.ReleaseArgs(args, 2)
 	return err
 }
 

@@ -431,22 +431,34 @@ func writeRequestMethod(buf *bytes.Buffer, goName string, opcode int, req xmlMes
 	}
 
 	argsSlice := "nil"
-	if len(argExprs) > 0 {
+	pooled := len(argExprs) > 0 && len(argExprs) <= 20
+	if pooled {
+		buf.WriteString("\targs := wlx.AcquireArgs()\n")
+		for i, expr := range argExprs {
+			fmt.Fprintf(buf, "\targs[%d] = %s\n", i, expr)
+		}
+		argsSlice = fmt.Sprintf("args[:%d]", len(argExprs))
+	} else if len(argExprs) > 0 {
 		fmt.Fprintf(buf, "\targs := [%d]wlx.Arg{%s}\n", len(argExprs), strings.Join(argExprs, ", "))
 		argsSlice = "args[:]"
 	}
 
+	releaseLine := ""
+	if pooled {
+		releaseLine = fmt.Sprintf("\twlx.ReleaseArgs(args, %d)\n", len(argExprs))
+	}
+
 	if !hasNewID {
-		fmt.Fprintf(buf, "\t_, err := p.Marshal(%d, nil, 0, %s)\n\treturn err\n}\n\n", opcode, argsSlice)
+		fmt.Fprintf(buf, "\t_, err := p.Marshal(%d, nil, 0, %s)\n%s\treturn err\n}\n\n", opcode, argsSlice, releaseLine)
 		return nil
 	}
 
 	if untypedNewID {
-		fmt.Fprintf(buf, "\treturn p.Marshal(%d, iface, version, %s)\n}\n\n", opcode, argsSlice)
+		fmt.Fprintf(buf, "\tobj, err := p.Marshal(%d, iface, version, %s)\n%s\treturn obj, err\n}\n\n", opcode, argsSlice, releaseLine)
 		return nil
 	}
 
-	fmt.Fprintf(buf, "\tobj, err := p.Marshal(%d, %s, p.Version(), %s)\n", opcode, newIDDesc, argsSlice)
+	fmt.Fprintf(buf, "\tobj, err := p.Marshal(%d, %s, p.Version(), %s)\n%s", opcode, newIDDesc, argsSlice, releaseLine)
 	fmt.Fprintf(buf, "\tif err != nil {\n\t\treturn %s{}, err\n\t}\n", newIDType)
 	if newIDType == "wlx.Object" {
 		buf.WriteString("\treturn obj, nil\n}\n\n")
