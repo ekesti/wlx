@@ -13,7 +13,9 @@ import (
 
 const (
 	headerSize = 8
-	maxMsgSize = 0xFFFF
+	// Matches libwayland's WL_BUFFER_DEFAULT_MAX_SIZE (src/connection.c):
+	// libwayland-server rejects single messages larger than 4096 bytes.
+	maxMsgSize = 4096
 )
 
 var zeroPad [3]byte

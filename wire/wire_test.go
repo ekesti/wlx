@@ -945,3 +945,101 @@ func TestWireLiveCompositorRoundtrip(t *testing.T) {
 		t.Fatalf("libwayland-client.so unexpectedly loaded in pure-Go wire test!")
 	}
 }
+
+func TestWireProtocolErrorPreservedOnImmediatePeerEOF(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	serverFD := fds[1]
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		_ = unix.Close(serverFD)
+		t.Fatalf("ConnectFD: %v", err)
+	}
+	defer conn.Close()
+
+	// Real compositors write wl_display.error and immediately close(client_fd).
+	var payload []byte
+	payload = binary.LittleEndian.AppendUint32(payload, 1)
+	payload = binary.LittleEndian.AppendUint32(payload, 7)
+	payload = appendWireStr(payload, "invalid buffer transform")
+	sendRaw(t, serverFD, buildWireMsg(1, 0, payload))
+	_ = unix.Close(serverFD)
+
+	if err := conn.ReadEvents(); err != nil {
+		t.Fatalf("ReadEvents swallowed buffered error with: %v", err)
+	}
+	err = conn.DispatchPending()
+	var pe *wlx.ProtocolError
+	if !errors.As(err, &pe) || pe.Code != 7 || pe.Message != "invalid buffer transform" {
+		t.Fatalf("DispatchPending = %v, want ProtocolError(code=7, 'invalid buffer transform')", err)
+	}
+}
+
+func TestWireCloseWakesBlockedRoundtrip(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	serverFD := fds[1]
+	defer unix.Close(serverFD)
+
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		t.Fatalf("ConnectFD: %v", err)
+	}
+
+	const waiters = 16
+	done := make(chan error, waiters)
+	for i := 0; i < waiters; i++ {
+		go func() {
+			done <- conn.Roundtrip()
+		}()
+	}
+
+	time.Sleep(30 * time.Millisecond)
+	_ = conn.Close()
+
+	deadline := time.After(2 * time.Second)
+	for i := 0; i < waiters; i++ {
+		select {
+		case err := <-done:
+			if !errors.Is(err, wlx.ErrDisconnected) {
+				t.Fatalf("Roundtrip waiter %d after Close = %v, want ErrDisconnected", i, err)
+			}
+		case <-deadline:
+			t.Fatalf("Close() only woke %d of %d goroutines blocked in Roundtrip()", i, waiters)
+		}
+	}
+}
+
+func TestWireConcurrentLiveRoundtrips(t *testing.T) {
+	if os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("WAYLAND_SOCKET") == "" {
+		t.Skip("no live Wayland display available")
+	}
+	conn, err := wire.Connect(wlx.Options{})
+	if err != nil {
+		t.Fatalf("wire.Connect: %v", err)
+	}
+	defer conn.Close()
+
+	const n = 16
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			errs <- conn.Roundtrip()
+		}()
+	}
+	deadline := time.After(5 * time.Second)
+	for i := 0; i < n; i++ {
+		select {
+		case err := <-errs:
+			if err != nil {
+				t.Fatalf("concurrent Roundtrip %d failed: %v", i, err)
+			}
+		case <-deadline:
+			t.Fatalf("concurrent Roundtrip hung: only %d of %d returned", i, n)
+		}
+	}
+}

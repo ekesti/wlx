@@ -11,8 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/ekesti/wlx"
@@ -54,10 +54,15 @@ type queuedFD struct {
 
 // Conn is a pure-Go Wayland wire protocol connection implementing wlx.Transport.
 type Conn struct {
-	mu       sync.Mutex
-	fd       int
-	closed   bool
-	fatalErr error
+	mu        sync.Mutex
+	fd        int
+	closeFD   int // eventfd written once on Close(), never drained (level-triggered for all waiters)
+	rtWakeFD  int // eventfd for concurrent Roundtrip completion wakeups
+	ioRefs    int
+	rtPollers atomic.Int32
+	closed    bool
+	fatalErr  error
+	peerEOF   error
 
 	nextGen uint64
 
@@ -90,13 +95,11 @@ type Conn struct {
 // otherwise connects to WAYLAND_DISPLAY (or "wayland-0") under XDG_RUNTIME_DIR.
 func Connect(opts wlx.Options) (*Conn, error) {
 	if opts.Display == "" {
-		if raw := os.Getenv("WAYLAND_SOCKET"); raw != "" {
-			fd, err := strconv.Atoi(raw)
-			if err != nil || fd < 0 {
-				return nil, fmt.Errorf("wlx/wire: invalid WAYLAND_SOCKET %q", raw)
-			}
-			unix.CloseOnExec(fd)
-			_ = os.Unsetenv("WAYLAND_SOCKET")
+		fd, ok, err := wlx.TakeWaylandSocket()
+		if err != nil {
+			return nil, fmt.Errorf("wlx/wire: %w", err)
+		}
+		if ok {
 			return ConnectFD(fd)
 		}
 	}
@@ -130,18 +133,36 @@ func Connect(opts wlx.Options) (*Conn, error) {
 }
 
 // ConnectFD wraps an already-connected Unix stream socket file descriptor.
-// Ownership of fd transfers to the returned Conn.
+// Ownership of fd transfers to the returned Conn (including on error).
+// FD_CLOEXEC and O_NONBLOCK are enabled on fd before use.
 func ConnectFD(fd int) (*Conn, error) {
 	if fd < 0 {
 		return nil, fmt.Errorf("wlx/wire: invalid fd %d", fd)
+	}
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("wlx/wire: set cloexec: %w", err)
 	}
 	if err := unix.SetNonblock(fd, true); err != nil {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("wlx/wire: set nonblock: %w", err)
 	}
+	closeFD, err := unix.Eventfd(0, unix.EFD_NONBLOCK|unix.EFD_CLOEXEC)
+	if err != nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("wlx/wire: eventfd: %w", err)
+	}
+	rtWakeFD, err := unix.Eventfd(0, unix.EFD_NONBLOCK|unix.EFD_CLOEXEC)
+	if err != nil {
+		_ = unix.Close(closeFD)
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("wlx/wire: eventfd: %w", err)
+	}
 
 	c := &Conn{
 		fd:         fd,
+		closeFD:    closeFD,
+		rtWakeFD:   rtWakeFD,
 		nextGen:    1,
 		clientObjs: make([]objEntry, 2, 64),
 		serverObjs: make(map[uint32]*objEntry),
@@ -167,6 +188,9 @@ func (c *Conn) Display() wlx.Object {
 func (c *Conn) DisplayFD() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return -1
+	}
 	return c.fd
 }
 
@@ -176,6 +200,65 @@ func (c *Conn) Err() error {
 	return c.fatalErr
 }
 
+func (c *Conn) wakeRoundtrips() {
+	c.mu.Lock()
+	wfd := c.rtWakeFD
+	if wfd < 0 || c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.ioRefs++
+	c.mu.Unlock()
+
+	var one [8]byte
+	one[0] = 1
+	_, _ = unix.Write(wfd, one[:])
+
+	c.releasePollFDs()
+}
+
+func (c *Conn) acquirePollFDs() (fd, closeFD, rtWakeFD int, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.stateErrLocked(); err != nil {
+		return -1, -1, -1, err
+	}
+	c.ioRefs++
+	return c.fd, c.closeFD, c.rtWakeFD, nil
+}
+
+func (c *Conn) releasePollFDs() {
+	c.mu.Lock()
+	c.ioRefs--
+	closeSock, closeEvt, closeRT := -1, -1, -1
+	if c.closed && c.ioRefs == 0 {
+		closeSock, c.fd = c.fd, -1
+		closeEvt, c.closeFD = c.closeFD, -1
+		closeRT, c.rtWakeFD = c.rtWakeFD, -1
+	}
+	c.mu.Unlock()
+	if closeRT >= 0 {
+		_ = unix.Close(closeRT)
+	}
+	if closeEvt >= 0 {
+		_ = unix.Close(closeEvt)
+	}
+	if closeSock >= 0 {
+		_ = unix.Close(closeSock)
+	}
+}
+
+func (c *Conn) leaveRoundtripPoll() {
+	if c.rtPollers.Add(-1) == 0 {
+		c.mu.Lock()
+		if !c.closed && c.rtPollers.Load() == 0 && c.rtWakeFD >= 0 {
+			var buf [8]byte
+			_, _ = unix.Read(c.rtWakeFD, buf[:])
+		}
+		c.mu.Unlock()
+	}
+}
+
 func (c *Conn) Close() error {
 	c.mu.Lock()
 	if c.closed {
@@ -183,8 +266,6 @@ func (c *Conn) Close() error {
 		return nil
 	}
 	c.closed = true
-	fd := c.fd
-	c.fd = -1
 	for _, q := range c.outFDs {
 		_ = unix.Close(q.fd)
 	}
@@ -193,9 +274,35 @@ func (c *Conn) Close() error {
 		_ = unix.Close(f)
 	}
 	c.inFDs = nil
+
+	closeSock, closeEvt, closeRT := -1, -1, -1
+	wakeToSignal := -1
+	if c.ioRefs == 0 {
+		closeSock, c.fd = c.fd, -1
+		closeEvt, c.closeFD = c.closeFD, -1
+		closeRT, c.rtWakeFD = c.rtWakeFD, -1
+	} else {
+		// Hold a temporary ref while signaling closeFD (which is never drained,
+		// so every blocked poll() waiter observes POLLIN reliably).
+		c.ioRefs++
+		wakeToSignal = c.closeFD
+	}
 	c.mu.Unlock()
-	if fd >= 0 {
-		return unix.Close(fd)
+
+	if wakeToSignal >= 0 {
+		var one [8]byte
+		one[0] = 1
+		_, _ = unix.Write(wakeToSignal, one[:])
+		c.releasePollFDs()
+	}
+	if closeRT >= 0 {
+		_ = unix.Close(closeRT)
+	}
+	if closeEvt >= 0 {
+		_ = unix.Close(closeEvt)
+	}
+	if closeSock >= 0 {
+		return unix.Close(closeSock)
 	}
 	return nil
 }
@@ -320,6 +427,9 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 		return wlx.Object{}, fmt.Errorf("wlx/wire: invalid request opcode %d on %s", opcode, name)
 	}
 	msg := &iface.Requests[opcode]
+	if since := wlx.SigSince(msg.Signature); since > 1 && e.version < since {
+		return wlx.Object{}, fmt.Errorf("%w: %s.%s requires v%d (bound v%d)", wlx.ErrUnsupported, iface.Name, msg.Name, since, e.version)
+	}
 
 	var newID uint32
 	var newGen uint64
@@ -414,12 +524,18 @@ func (c *Conn) Flush() error {
 				continue
 			}
 			if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK) {
-				pfd := []unix.PollFd{{Fd: int32(c.fd), Events: unix.POLLOUT | unix.POLLIN}}
+				fd, closeFD := c.fd, c.closeFD
+				c.ioRefs++
+				pfd := [2]unix.PollFd{
+					{Fd: int32(fd), Events: unix.POLLOUT | unix.POLLIN},
+					{Fd: int32(closeFD), Events: unix.POLLIN},
+				}
 				c.mu.Unlock()
-				_, perr := unix.Poll(pfd, -1)
+				_, perr := unix.Poll(pfd[:], -1)
 				if perr == nil && pfd[0].Revents&unix.POLLIN != 0 {
 					_ = c.ReadEvents()
 				}
+				c.releasePollFDs()
 				c.mu.Lock()
 				if err := c.stateErrLocked(); err != nil {
 					return err
@@ -433,6 +549,14 @@ func (c *Conn) Flush() error {
 					return c.fatalErr
 				}
 				continue
+			}
+			// On EPIPE/ECONNRESET, drain any queued wl_display.error before surfacing
+			// the write error (matching libwayland's wl_display_flush behavior).
+			if errors.Is(err, unix.EPIPE) || errors.Is(err, unix.ECONNRESET) {
+				_ = c.readEventsLocked()
+				if len(c.inBytes) > c.inOff {
+					return fmt.Errorf("wlx/wire: sendmsg: %w", err)
+				}
 			}
 			c.fatalErr = fmt.Errorf("wlx/wire: sendmsg: %w", err)
 			return c.fatalErr
@@ -480,7 +604,14 @@ func (c *Conn) PrepareRead() (bool, error) {
 	if err := c.stateErrLocked(); err != nil {
 		return false, err
 	}
-	return !c.hasCompleteMessageLocked(), nil
+	if c.hasCompleteMessageLocked() {
+		return false, nil
+	}
+	if c.peerEOF != nil {
+		c.fatalErr = c.peerEOF
+		return false, c.fatalErr
+	}
+	return true, nil
 }
 
 func (c *Conn) CancelRead() {}
@@ -528,10 +659,20 @@ func (c *Conn) recvmsgLocked() (n, oobn, flags int, err error) {
 func (c *Conn) ReadEvents() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.readEventsLocked()
+}
 
+func (c *Conn) readEventsLocked() error {
 	for {
 		if err := c.stateErrLocked(); err != nil {
 			return err
+		}
+		if c.peerEOF != nil {
+			if len(c.inBytes) > c.inOff {
+				return nil
+			}
+			c.fatalErr = c.peerEOF
+			return c.fatalErr
 		}
 
 		n, oobn, flags, err := c.recvmsgLocked()
@@ -540,6 +681,10 @@ func (c *Conn) ReadEvents() error {
 				continue
 			}
 			if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK) {
+				return nil
+			}
+			if errors.Is(err, unix.ECONNRESET) && len(c.inBytes) > c.inOff {
+				c.peerEOF = fmt.Errorf("wlx/wire: recvmsg: %w", err)
 				return nil
 			}
 			c.fatalErr = fmt.Errorf("wlx/wire: recvmsg: %w", err)
@@ -568,7 +713,13 @@ func (c *Conn) ReadEvents() error {
 		}
 
 		if n == 0 && len(gotFDs) == 0 {
-			c.fatalErr = wlx.ErrDisconnected
+			// Preserve any complete events already buffered (especially wl_display.error
+			// sent right before the compositor closed the socket) for DispatchPending.
+			c.peerEOF = wlx.ErrDisconnected
+			if len(c.inBytes) > c.inOff {
+				return nil
+			}
+			c.fatalErr = c.peerEOF
 			return c.fatalErr
 		}
 
@@ -597,6 +748,10 @@ func (c *Conn) nextEvent(argsDst []wlx.Arg) (pendingEvent, bool, error) {
 		}
 		avail := len(c.inBytes) - c.inOff
 		if avail < headerSize {
+			if c.peerEOF != nil {
+				c.fatalErr = c.peerEOF
+				return pendingEvent{}, false, c.fatalErr
+			}
 			return pendingEvent{}, false, nil
 		}
 
@@ -610,6 +765,10 @@ func (c *Conn) nextEvent(argsDst []wlx.Arg) (pendingEvent, bool, error) {
 			return pendingEvent{}, false, c.fatalErr
 		}
 		if avail < size {
+			if c.peerEOF != nil {
+				c.fatalErr = c.peerEOF
+				return pendingEvent{}, false, c.fatalErr
+			}
 			return pendingEvent{}, false, nil
 		}
 
@@ -731,9 +890,11 @@ func (c *Conn) handleDisplayEventLocked(opcode uint16, payload []byte) error {
 }
 
 type roundtripWaiter struct {
-	done bool
-	pfd  [1]unix.PollFd
-	fn   wlx.EventHandler
+	done   atomic.Bool
+	fnDone atomic.Bool
+	conn   *Conn
+	pfd    [3]unix.PollFd
+	fn     wlx.EventHandler
 }
 
 var roundtripPool = sync.Pool{
@@ -741,46 +902,92 @@ var roundtripPool = sync.Pool{
 		w := &roundtripWaiter{}
 		w.fn = func(opcode uint16, _ []wlx.Arg) {
 			if opcode == 0 {
-				w.done = true
+				conn := w.conn
+				w.done.Store(true)
+				if conn != nil && conn.rtPollers.Load() > 0 {
+					conn.wakeRoundtrips()
+				}
+				w.fnDone.Store(true)
 			}
 		}
 		return w
 	},
 }
 
-// Roundtrip sends wl_display.sync and dispatches until the server replies.
-func (c *Conn) Roundtrip() error {
+// marshalSync atomically allocates a wl_callback, installs fn, and queues
+// wl_display.sync under c.mu so a concurrent dispatcher can never observe
+// wl_callback.done before fn is attached.
+func (c *Conn) marshalSync(fn wlx.EventHandler) (wlx.Object, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if err := c.stateErrLocked(); err != nil {
+		return wlx.Object{}, err
+	}
+	newID, newGen, err := c.allocClientIDLocked(&wlx.CoreCallbackDesc, 1)
+	if err != nil {
+		return wlx.Object{}, err
+	}
+	c.clientObjs[newID].handler = fn
+
 	args := wlx.AcquireArgs()
 	args[0] = wlx.NewIDArg()
-	cb, err := c.Marshal(c.Display(), 0, &wlx.CoreCallbackDesc, 1, args[:1])
+	err = c.encodeRequestLocked(displayObjectID, 0, &wlx.CoreDisplayDesc.Requests[0], newID, args[:1])
 	wlx.ReleaseArgs(args, 1)
 	if err != nil {
+		c.deleteIDLocked(newID)
+		return wlx.Object{}, err
+	}
+	return wlx.NewObject(c, &wlx.CoreCallbackDesc, newID, 1, 0, newGen), nil
+}
+
+// Roundtrip sends wl_display.sync and dispatches until the server replies.
+func (c *Conn) Roundtrip() error {
+	w := roundtripPool.Get().(*roundtripWaiter)
+	w.done.Store(false)
+	w.fnDone.Store(false)
+	w.conn = c
+
+	cb, err := c.marshalSync(w.fn)
+	if err != nil {
+		w.conn = nil
+		roundtripPool.Put(w)
 		return err
 	}
 
-	w := roundtripPool.Get().(*roundtripWaiter)
-	w.done = false
-	c.SetHandler(cb, w.fn)
-
 	err = c.waitRoundtrip(w)
-	if !w.done {
-		// Detach pooled handler before returning w to the pool on early error.
+	if !w.done.Load() {
+		// Detach pooled handler on early error and let GC collect w instead of
+		// pooling it in case another goroutine is mid-callback on w.fn.
 		c.SetHandler(cb, nil)
+		return err
 	}
-	roundtripPool.Put(w)
+	if w.fnDone.Load() {
+		// Safe to recycle w only once w.fn has completed its final access.
+		w.conn = nil
+		roundtripPool.Put(w)
+	}
 	return err
 }
 
 func (c *Conn) waitRoundtrip(w *roundtripWaiter) error {
 	if err := c.Flush(); err != nil {
+		// If Flush hit EPIPE/ECONNRESET after the compositor queued wl_display.error,
+		// surface the decoded ProtocolError instead of a generic write error.
+		if derr := c.DispatchPending(); derr != nil {
+			var pe *wlx.ProtocolError
+			if errors.As(derr, &pe) {
+				return derr
+			}
+		}
 		return err
 	}
 
-	for !w.done {
+	for !w.done.Load() {
 		if err := c.DispatchPending(); err != nil {
 			return err
 		}
-		if w.done {
+		if w.done.Load() {
 			return nil
 		}
 		ready, err := c.PrepareRead()
@@ -790,29 +997,46 @@ func (c *Conn) waitRoundtrip(w *roundtripWaiter) error {
 		if !ready {
 			continue
 		}
-		fd := c.DisplayFD()
-		if fd < 0 {
+		fd, closeFD, rtWakeFD, err := c.acquirePollFDs()
+		if err != nil {
 			c.CancelRead()
-			return wlx.ErrDisconnected
+			return err
 		}
 		w.pfd[0] = unix.PollFd{Fd: int32(fd), Events: unix.POLLIN}
+		w.pfd[1] = unix.PollFd{Fd: int32(closeFD), Events: unix.POLLIN}
+		w.pfd[2] = unix.PollFd{Fd: int32(rtWakeFD), Events: unix.POLLIN}
+		c.rtPollers.Add(1)
+		if w.done.Load() {
+			c.leaveRoundtripPoll()
+			c.releasePollFDs()
+			c.CancelRead()
+			return nil
+		}
+		var perr error
 		for {
-			_, perr := unix.Poll(w.pfd[:], -1)
-			if perr == nil {
+			_, perr = unix.Poll(w.pfd[:], -1)
+			if perr == nil || !errors.Is(perr, unix.EINTR) {
 				break
 			}
-			if errors.Is(perr, unix.EINTR) {
-				continue
-			}
+		}
+		c.leaveRoundtripPoll()
+		c.releasePollFDs()
+		if perr != nil {
 			c.CancelRead()
 			return fmt.Errorf("wlx/wire: roundtrip poll: %w", perr)
 		}
-		if w.pfd[0].Revents&unix.POLLNVAL != 0 {
+		if w.done.Load() {
+			c.CancelRead()
+			return nil
+		}
+		if w.pfd[1].Revents&unix.POLLIN != 0 || w.pfd[0].Revents&unix.POLLNVAL != 0 {
 			c.CancelRead()
 			return wlx.ErrDisconnected
 		}
-		if err := c.ReadEvents(); err != nil {
-			return err
+		if w.pfd[0].Revents != 0 {
+			if err := c.ReadEvents(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
