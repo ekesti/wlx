@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/ekesti/wlx"
 	"github.com/ekesti/wlx/dmabuf"
@@ -28,6 +29,8 @@ type runStats struct {
 	renderNode      string
 }
 
+var checkNoLibWaylandOnce sync.Once
+
 func runDemo(maxFrames int) (runStats, error) {
 	conn, err := wire.Connect(wlx.Options{})
 	if err != nil {
@@ -41,14 +44,16 @@ func runDemo(maxFrames int) (runStats, error) {
 		return runStats{}, err
 	}
 
-	var compName, wmName, dmName, dmVer, syncName uint32
+	var compName, compVer, wmName, wmVer, dmName, dmVer, syncName uint32
 	reg.SetListener(core.RegistryListener{
 		Global: func(name uint32, iface string, version uint32) {
 			switch iface {
 			case core.CompositorInterface.Name:
 				compName = name
+				compVer = version
 			case xdg.WmBaseInterface.Name:
 				wmName = name
+				wmVer = version
 			case wp.LinuxDmabufV1Interface.Name:
 				dmName = name
 				dmVer = version
@@ -64,15 +69,15 @@ func runDemo(maxFrames int) (runStats, error) {
 		return runStats{}, fmt.Errorf("missing required globals (comp=%d wm=%d dmabuf=%d v%d)", compName, wmName, dmName, dmVer)
 	}
 
-	compObj, err := reg.Bind(compName, &core.CompositorInterface, 4)
+	compObj, err := reg.Bind(compName, &core.CompositorInterface, min(compVer, core.CompositorInterface.Version))
 	if err != nil {
 		return runStats{}, err
 	}
-	wmObj, err := reg.Bind(wmName, &xdg.WmBaseInterface, 2)
+	wmObj, err := reg.Bind(wmName, &xdg.WmBaseInterface, min(wmVer, xdg.WmBaseInterface.Version))
 	if err != nil {
 		return runStats{}, err
 	}
-	dmObj, err := reg.Bind(dmName, &wp.LinuxDmabufV1Interface, 4)
+	dmObj, err := reg.Bind(dmName, &wp.LinuxDmabufV1Interface, min(dmVer, 4))
 	if err != nil {
 		return runStats{}, err
 	}
@@ -109,18 +114,26 @@ func runDemo(maxFrames int) (runStats, error) {
 		return runStats{}, fmt.Errorf("no dmabuf feedback received")
 	}
 
-	drmNode, err := dmabuf.OpenRenderNodeForDevice(fb.MainDevice)
+	targetDev := fb.PreferredDevice()
+	drmNode, err := dmabuf.OpenRenderNodeForDevice(targetDev)
 	if err != nil {
 		return runStats{}, err
 	}
 	defer drmNode.Close()
 
-	// Verify wlx/wire itself did NOT load libwayland-client.so before Vulkan ICD load.
-	if maps, err := os.ReadFile("/proc/self/maps"); err == nil && strings.Contains(string(maps), "libwayland-client") {
-		return runStats{}, fmt.Errorf("libwayland-client.so unexpectedly loaded before Vulkan ICD init")
+	// Verify wlx/wire itself did NOT load libwayland-client.so before the first
+	// Vulkan ICD load in this process (Mesa ICDs stay mapped across -count=N runs).
+	var preCheckErr error
+	checkNoLibWaylandOnce.Do(func() {
+		if maps, err := os.ReadFile("/proc/self/maps"); err == nil && strings.Contains(string(maps), "libwayland-client") {
+			preCheckErr = fmt.Errorf("libwayland-client.so unexpectedly loaded before Vulkan ICD init")
+		}
+	})
+	if preCheckErr != nil {
+		return runStats{}, preCheckErr
 	}
 
-	vk, err := newHeadlessVK(fb.MainDevice)
+	vk, err := newHeadlessVK(targetDev)
 	if err != nil {
 		return runStats{}, err
 	}
@@ -180,23 +193,32 @@ func runDemo(maxFrames int) (runStats, error) {
 	}
 	defer dmSurf.Close()
 
-	// Allocate 2 GPU DMA-BUF slots (double buffered).
-	mods := fb.ModifiersFor(dmabuf.FormatARGB8888, fb.MainDevice)
+	// Allocate 2 GPU DMA-BUF slots (double buffered) at the initial configured size.
+	allocW, allocH := width, height
+	mods := fb.ModifiersFor(dmabuf.FormatARGB8888, targetDev)
 	const numSlots = 2
 	var gpuImgs [numSlots]*gpuImage
 	var slots [numSlots]*dmabuf.Slot
+	defer func() {
+		// Wait for all submitted GPU work before destroying images (VUID-vkDestroyImage-image-01000).
+		vk.waitIdle()
+		for i := range slots {
+			dmSurf.DestroySlot(slots[i])
+		}
+		for i := range gpuImgs {
+			vk.destroyImage(gpuImgs[i])
+		}
+	}()
 	for i := 0; i < numSlots; i++ {
-		img, aerr := vk.allocDMABufImage(width, height, dmabuf.FormatARGB8888, vkFormatB8G8R8A8Unorm, mods)
+		img, aerr := vk.allocDMABufImage(allocW, allocH, dmabuf.FormatARGB8888, vkFormatB8G8R8A8Unorm, mods)
 		if aerr != nil {
 			return runStats{}, aerr
 		}
-		defer vk.destroyImage(img)
+		gpuImgs[i] = img
 		sl, rerr := dmSurf.RegisterSlot(img.desc)
 		if rerr != nil {
 			return runStats{}, rerr
 		}
-		defer dmSurf.DestroySlot(sl)
-		gpuImgs[i] = img
 		slots[i] = sl
 	}
 
@@ -208,19 +230,35 @@ func runDemo(maxFrames int) (runStats, error) {
 	}
 
 	for frame := 0; frame < maxFrames && !closed; frame++ {
-		idx := frame % numSlots
-		waitFD, ready, err := dmSurf.AcquireWaitSyncFile(slots[idx], 0)
-		if err != nil {
-			return stats, err
+		slotIdx := -1
+		waitFD := -1
+		for slotIdx < 0 && !closed {
+			for attempt := 0; attempt < numSlots; attempt++ {
+				cand := (frame + attempt) % numSlots
+				fd, ready, err := dmSurf.AcquireWaitSyncFile(slots[cand], 0)
+				if err != nil {
+					return stats, err
+				}
+				if ready {
+					slotIdx = cand
+					waitFD = fd
+					break
+				}
+			}
+			if slotIdx < 0 {
+				if err := conn.Roundtrip(); err != nil {
+					return stats, err
+				}
+			}
 		}
-		if !ready {
-			if err := conn.Roundtrip(); err != nil {
-				return stats, err
+		if closed {
+			if slotIdx >= 0 {
+				if waitFD >= 0 {
+					_ = unix.Close(waitFD)
+				}
+				dmSurf.CancelAcquire(slots[slotIdx])
 			}
-			waitFD, _, err = dmSurf.AcquireWaitSyncFile(slots[idx], 0)
-			if err != nil {
-				return stats, err
-			}
+			break
 		}
 
 		t := float64(frame) * 0.15
@@ -228,15 +266,17 @@ func runDemo(maxFrames int) (runStats, error) {
 		g := float32(0.5 + 0.5*math.Sin(t+2.094))
 		b := float32(0.5 + 0.5*math.Sin(t+4.188))
 
-		sigFD, err := vk.renderClear(gpuImgs[idx], r, g, b, 1.0, waitFD)
+		sigFD, err := vk.renderClear(gpuImgs[slotIdx], r, g, b, 1.0, waitFD)
 		if err != nil {
+			dmSurf.CancelAcquire(slots[slotIdx])
 			return stats, err
 		}
-		err = dmSurf.Present(slots[idx], width, height, sigFD)
+		err = dmSurf.Present(slots[slotIdx], allocW, allocH, sigFD)
 		if sigFD >= 0 {
 			_ = unix.Close(sigFD)
 		}
 		if err != nil {
+			dmSurf.CancelAcquire(slots[slotIdx])
 			return stats, err
 		}
 		if err := conn.Roundtrip(); err != nil {

@@ -452,9 +452,20 @@ func cstr(s string) []byte {
 	return b
 }
 
+func pinPtr[T any](p *runtime.Pinner, v *T) uintptr {
+	p.Pin(v)
+	return uintptr(unsafe.Pointer(v))
+}
+
 func vkCall(fn uintptr, args ...uintptr) int32 {
 	r, _, _ := purego.SyscallN(fn, args...)
 	return int32(r)
+}
+
+func (vk *headlessVK) waitIdle() {
+	if vk != nil && vk.dev != 0 && vk.fnDeviceWaitIdle != 0 {
+		vkCall(vk.fnDeviceWaitIdle, vk.dev)
+	}
 }
 
 func newHeadlessVK(targetDev dmabuf.DevID) (*headlessVK, error) {
@@ -467,11 +478,16 @@ func newHeadlessVK(targetDev dmabuf.DevID) (*headlessVK, error) {
 		return nil, fmt.Errorf("dlsym vkGetInstanceProcAddr: %w", err)
 	}
 
+	var pin runtime.Pinner
+	defer pin.Unpin()
+
 	vk := &headlessVK{fnGetInstanceProcAddr: gipa}
 	loadInst := func(inst uintptr, name string) (uintptr, error) {
 		cs := cstr(name)
+		var p runtime.Pinner
+		p.Pin(&cs[0])
 		r, _, _ := purego.SyscallN(gipa, inst, uintptr(unsafe.Pointer(&cs[0])))
-		runtime.KeepAlive(cs)
+		p.Unpin()
 		if r == 0 {
 			return 0, fmt.Errorf("missing Vulkan instance proc %s", name)
 		}
@@ -484,19 +500,20 @@ func newHeadlessVK(targetDev dmabuf.DevID) (*headlessVK, error) {
 	}
 
 	appName := cstr("wlx-vulkan-dmabuf")
+	pin.Pin(&appName[0])
 	appInfo := vkApplicationInfo{
 		sType:            vkStructureTypeApplicationInfo,
 		pApplicationName: &appName[0],
 		apiVersion:       (1 << 22) | (2 << 12), // Vulkan 1.2
 	}
+	pin.Pin(&appInfo)
 	ici := vkInstanceCreateInfo{
 		sType:            vkStructureTypeInstanceCreateInfo,
 		pApplicationInfo: &appInfo,
 	}
-	if res := vkCall(fnCreateInstance, uintptr(unsafe.Pointer(&ici)), 0, uintptr(unsafe.Pointer(&vk.inst))); res != vkSuccess {
+	if res := vkCall(fnCreateInstance, pinPtr(&pin, &ici), 0, pinPtr(&pin, &vk.inst)); res != vkSuccess {
 		return nil, fmt.Errorf("vkCreateInstance failed: %d", res)
 	}
-	runtime.KeepAlive(appName)
 
 	for _, item := range []struct {
 		dst  *uintptr
@@ -521,12 +538,12 @@ func newHeadlessVK(targetDev dmabuf.DevID) (*headlessVK, error) {
 
 	// Pick physical device matching Wayland main_device via VK_EXT_physical_device_drm.
 	var devCount uint32
-	if res := vkCall(vk.fnEnumeratePhysicalDevices, vk.inst, uintptr(unsafe.Pointer(&devCount)), 0); res != vkSuccess || devCount == 0 {
+	if res := vkCall(vk.fnEnumeratePhysicalDevices, vk.inst, pinPtr(&pin, &devCount), 0); res != vkSuccess || devCount == 0 {
 		vk.Close()
 		return nil, fmt.Errorf("no Vulkan physical devices (res=%d count=%d)", res, devCount)
 	}
 	physDevs := make([]uintptr, devCount)
-	if res := vkCall(vk.fnEnumeratePhysicalDevices, vk.inst, uintptr(unsafe.Pointer(&devCount)), uintptr(unsafe.Pointer(&physDevs[0]))); res != vkSuccess {
+	if res := vkCall(vk.fnEnumeratePhysicalDevices, vk.inst, pinPtr(&pin, &devCount), pinPtr(&pin, &physDevs[0])); res != vkSuccess {
 		vk.Close()
 		return nil, fmt.Errorf("vkEnumeratePhysicalDevices: %d", res)
 	}
@@ -536,11 +553,12 @@ func newHeadlessVK(targetDev dmabuf.DevID) (*headlessVK, error) {
 		wantMaj, wantMin := int64(targetDev.Major()), int64(targetDev.Minor())
 		for _, pd := range physDevs {
 			drmProps := vkPhysicalDeviceDrmPropertiesEXT{sType: vkStructureTypePhysicalDeviceDrmPropertiesEXT}
+			pin.Pin(&drmProps)
 			props2 := vkPhysicalDeviceProperties2{
 				sType: vkStructureTypePhysicalDeviceProperties2,
 				pNext: unsafe.Pointer(&drmProps),
 			}
-			vkCall(vk.fnGetPhysicalDeviceProperties2, pd, uintptr(unsafe.Pointer(&props2)))
+			vkCall(vk.fnGetPhysicalDeviceProperties2, pd, pinPtr(&pin, &props2))
 			if (drmProps.hasRender != 0 && drmProps.renderMajor == wantMaj && drmProps.renderMinor == wantMin) ||
 				(drmProps.hasPrimary != 0 && drmProps.primaryMajor == wantMaj && drmProps.primaryMinor == wantMin) {
 				vk.physDev = pd
@@ -551,9 +569,9 @@ func newHeadlessVK(targetDev dmabuf.DevID) (*headlessVK, error) {
 
 	// Find graphics queue family.
 	var qfCount uint32
-	vkCall(vk.fnGetPhysicalDeviceQueueFamilies, vk.physDev, uintptr(unsafe.Pointer(&qfCount)), 0)
+	vkCall(vk.fnGetPhysicalDeviceQueueFamilies, vk.physDev, pinPtr(&pin, &qfCount), 0)
 	qfs := make([]vkQueueFamilyProperties, qfCount)
-	vkCall(vk.fnGetPhysicalDeviceQueueFamilies, vk.physDev, uintptr(unsafe.Pointer(&qfCount)), uintptr(unsafe.Pointer(&qfs[0])))
+	vkCall(vk.fnGetPhysicalDeviceQueueFamilies, vk.physDev, pinPtr(&pin, &qfCount), pinPtr(&pin, &qfs[0]))
 	foundQF := false
 	for i, qf := range qfs {
 		if qf.queueFlags&vkQueueGraphicsBit != 0 {
@@ -576,15 +594,19 @@ func newHeadlessVK(targetDev dmabuf.DevID) (*headlessVK, error) {
 	}
 	extPtrs := make([]*byte, len(extNames))
 	for i := range extNames {
+		pin.Pin(&extNames[i][0])
 		extPtrs[i] = &extNames[i][0]
 	}
+	pin.Pin(&extPtrs[0])
 	prio := float32(1.0)
+	pin.Pin(&prio)
 	qci := vkDeviceQueueCreateInfo{
 		sType:            vkStructureTypeDeviceQueueCreateInfo,
 		queueFamilyIndex: vk.queueFamily,
 		queueCount:       1,
 		pQueuePriorities: &prio,
 	}
+	pin.Pin(&qci)
 	dci := vkDeviceCreateInfo{
 		sType:                   vkStructureTypeDeviceCreateInfo,
 		queueCreateInfoCount:    1,
@@ -592,17 +614,17 @@ func newHeadlessVK(targetDev dmabuf.DevID) (*headlessVK, error) {
 		enabledExtensionCount:   uint32(len(extPtrs)),
 		ppEnabledExtensionNames: &extPtrs[0],
 	}
-	if res := vkCall(vk.fnCreateDevice, vk.physDev, uintptr(unsafe.Pointer(&dci)), 0, uintptr(unsafe.Pointer(&vk.dev))); res != vkSuccess {
+	if res := vkCall(vk.fnCreateDevice, vk.physDev, pinPtr(&pin, &dci), 0, pinPtr(&pin, &vk.dev)); res != vkSuccess {
 		vk.Close()
 		return nil, fmt.Errorf("vkCreateDevice (dmabuf extensions) failed: %d", res)
 	}
-	runtime.KeepAlive(extNames)
-	runtime.KeepAlive(extPtrs)
 
 	loadDev := func(name string) (uintptr, error) {
 		cs := cstr(name)
+		var p runtime.Pinner
+		p.Pin(&cs[0])
 		r, _, _ := purego.SyscallN(vk.fnGetDeviceProcAddr, vk.dev, uintptr(unsafe.Pointer(&cs[0])))
-		runtime.KeepAlive(cs)
+		p.Unpin()
 		if r == 0 {
 			return 0, fmt.Errorf("missing Vulkan device proc %s", name)
 		}
@@ -646,14 +668,14 @@ func newHeadlessVK(targetDev dmabuf.DevID) (*headlessVK, error) {
 		*item.dst = fn
 	}
 
-	vkCall(vk.fnGetDeviceQueue, vk.dev, uintptr(vk.queueFamily), 0, uintptr(unsafe.Pointer(&vk.queue)))
+	vkCall(vk.fnGetDeviceQueue, vk.dev, uintptr(vk.queueFamily), 0, pinPtr(&pin, &vk.queue))
 
 	cpci := vkCommandPoolCreateInfo{
 		sType:            vkStructureTypeCommandPoolCreateInfo,
 		flags:            vkCommandPoolCreateResetCB,
 		queueFamilyIndex: vk.queueFamily,
 	}
-	if res := vkCall(vk.fnCreateCommandPool, vk.dev, uintptr(unsafe.Pointer(&cpci)), 0, uintptr(unsafe.Pointer(&vk.cmdPool))); res != vkSuccess {
+	if res := vkCall(vk.fnCreateCommandPool, vk.dev, pinPtr(&pin, &cpci), 0, pinPtr(&pin, &vk.cmdPool)); res != vkSuccess {
 		vk.Close()
 		return nil, fmt.Errorf("vkCreateCommandPool: %d", res)
 	}
@@ -663,14 +685,14 @@ func newHeadlessVK(targetDev dmabuf.DevID) (*headlessVK, error) {
 		level:              vkCommandBufferLevelPrimary,
 		commandBufferCount: 1,
 	}
-	if res := vkCall(vk.fnAllocateCommandBuffers, vk.dev, uintptr(unsafe.Pointer(&cbai)), uintptr(unsafe.Pointer(&vk.cmdBuf))); res != vkSuccess {
+	if res := vkCall(vk.fnAllocateCommandBuffers, vk.dev, pinPtr(&pin, &cbai), pinPtr(&pin, &vk.cmdBuf)); res != vkSuccess {
 		vk.Close()
 		return nil, fmt.Errorf("vkAllocateCommandBuffers: %d", res)
 	}
 
 	// Create wait & exportable SYNC_FD signal semaphores.
 	sciWait := vkSemaphoreCreateInfo{sType: vkStructureTypeSemaphoreCreateInfo}
-	if res := vkCall(vk.fnCreateSemaphore, vk.dev, uintptr(unsafe.Pointer(&sciWait)), 0, uintptr(unsafe.Pointer(&vk.waitSem))); res != vkSuccess {
+	if res := vkCall(vk.fnCreateSemaphore, vk.dev, pinPtr(&pin, &sciWait), 0, pinPtr(&pin, &vk.waitSem)); res != vkSuccess {
 		vk.Close()
 		return nil, fmt.Errorf("vkCreateSemaphore(wait): %d", res)
 	}
@@ -678,11 +700,12 @@ func newHeadlessVK(targetDev dmabuf.DevID) (*headlessVK, error) {
 		sType:       vkStructureTypeExportSemaphoreCreateInfo,
 		handleTypes: vkExternalSemaphoreHandleTypeSyncFD,
 	}
+	pin.Pin(&expSem)
 	sciSig := vkSemaphoreCreateInfo{
 		sType: vkStructureTypeSemaphoreCreateInfo,
 		pNext: unsafe.Pointer(&expSem),
 	}
-	if res := vkCall(vk.fnCreateSemaphore, vk.dev, uintptr(unsafe.Pointer(&sciSig)), 0, uintptr(unsafe.Pointer(&vk.signalSem))); res != vkSuccess {
+	if res := vkCall(vk.fnCreateSemaphore, vk.dev, pinPtr(&pin, &sciSig), 0, pinPtr(&pin, &vk.signalSem)); res != vkSuccess {
 		vk.Close()
 		return nil, fmt.Errorf("vkCreateSemaphore(signal): %d", res)
 	}
@@ -691,18 +714,23 @@ func newHeadlessVK(targetDev dmabuf.DevID) (*headlessVK, error) {
 }
 
 func (vk *headlessVK) supportedModifiers(vkFmt uint32, compositorMods []uint64) ([]uint64, map[uint64]uint32) {
+	var pin runtime.Pinner
+	defer pin.Unpin()
+
 	list := vkDrmFormatModifierPropertiesListEXT{sType: vkStructureTypeDrmFormatModifierPropertiesListEXT}
+	pin.Pin(&list)
 	fp2 := vkFormatProperties2{
 		sType: vkStructureTypeFormatProperties2,
 		pNext: unsafe.Pointer(&list),
 	}
-	vkCall(vk.fnGetPhysicalDeviceFormatProps2, vk.physDev, uintptr(vkFmt), uintptr(unsafe.Pointer(&fp2)))
+	vkCall(vk.fnGetPhysicalDeviceFormatProps2, vk.physDev, uintptr(vkFmt), pinPtr(&pin, &fp2))
 	if list.count == 0 {
 		return nil, nil
 	}
 	props := make([]vkDrmFormatModifierPropertiesEXT, list.count)
+	pin.Pin(&props[0])
 	list.properties = &props[0]
-	vkCall(vk.fnGetPhysicalDeviceFormatProps2, vk.physDev, uintptr(vkFmt), uintptr(unsafe.Pointer(&fp2)))
+	vkCall(vk.fnGetPhysicalDeviceFormatProps2, vk.physDev, uintptr(vkFmt), pinPtr(&pin, &fp2))
 
 	planesByMod := make(map[uint64]uint32, len(props))
 	for _, p := range props {
@@ -725,16 +753,22 @@ func (vk *headlessVK) allocDMABufImage(width, height int32, drmFmt uint32, vkFmt
 		return nil, fmt.Errorf("no common DRM modifiers between compositor and Vulkan for format %s", dmabuf.FormatName(drmFmt))
 	}
 
+	var pin runtime.Pinner
+	defer pin.Unpin()
+
 	extImg := vkExternalMemoryImageCreateInfo{
 		sType:       vkStructureTypeExternalMemoryImageCreateInfo,
 		handleTypes: vkExternalMemoryHandleTypeDMABufEXT,
 	}
+	pin.Pin(&extImg)
+	pin.Pin(&usableMods[0])
 	modList := vkImageDrmFormatModifierListCreateInfoEXT{
 		sType:     vkStructureTypeImageDrmFormatModifierListCreateInfoEXT,
 		pNext:     unsafe.Pointer(&extImg),
 		count:     uint32(len(usableMods)),
 		modifiers: &usableMods[0],
 	}
+	pin.Pin(&modList)
 	ici := vkImageCreateInfo{
 		sType:         vkStructureTypeImageCreateInfo,
 		pNext:         unsafe.Pointer(&modList),
@@ -751,16 +785,15 @@ func (vk *headlessVK) allocDMABufImage(width, height int32, drmFmt uint32, vkFmt
 	}
 
 	var img uint64
-	if res := vkCall(vk.fnCreateImage, vk.dev, uintptr(unsafe.Pointer(&ici)), 0, uintptr(unsafe.Pointer(&img))); res != vkSuccess {
+	if res := vkCall(vk.fnCreateImage, vk.dev, pinPtr(&pin, &ici), 0, pinPtr(&pin, &img)); res != vkSuccess {
 		return nil, fmt.Errorf("vkCreateImage(DRM_FORMAT_MODIFIER): %d", res)
 	}
-	runtime.KeepAlive(usableMods)
 
 	var req vkMemoryRequirements
-	vkCall(vk.fnGetImageMemoryRequirements, vk.dev, uintptr(img), uintptr(unsafe.Pointer(&req)))
+	vkCall(vk.fnGetImageMemoryRequirements, vk.dev, uintptr(img), pinPtr(&pin, &req))
 
 	var memProps vkPhysicalDeviceMemoryProperties
-	vkCall(vk.fnGetPhysicalDeviceMemProps, vk.physDev, uintptr(unsafe.Pointer(&memProps)))
+	vkCall(vk.fnGetPhysicalDeviceMemProps, vk.physDev, pinPtr(&pin, &memProps))
 	memTypeIdx := ^uint32(0)
 	for i := uint32(0); i < memProps.memoryTypeCount; i++ {
 		if (req.memoryTypeBits&(1<<i)) != 0 && (memProps.memoryTypes[i].propertyFlags&vkMemoryPropertyDeviceLocalBit) != 0 {
@@ -786,11 +819,13 @@ func (vk *headlessVK) allocDMABufImage(width, height int32, drmFmt uint32, vkFmt
 		sType: vkStructureTypeMemoryDedicatedAllocateInfo,
 		image: img,
 	}
+	pin.Pin(&ded)
 	exp := vkExportMemoryAllocateInfo{
 		sType:       vkStructureTypeExportMemoryAllocateInfo,
 		pNext:       unsafe.Pointer(&ded),
 		handleTypes: vkExternalMemoryHandleTypeDMABufEXT,
 	}
+	pin.Pin(&exp)
 	mai := vkMemoryAllocateInfo{
 		sType:           vkStructureTypeMemoryAllocateInfo,
 		pNext:           unsafe.Pointer(&exp),
@@ -798,7 +833,7 @@ func (vk *headlessVK) allocDMABufImage(width, height int32, drmFmt uint32, vkFmt
 		memoryTypeIndex: memTypeIdx,
 	}
 	var mem uint64
-	if res := vkCall(vk.fnAllocateMemory, vk.dev, uintptr(unsafe.Pointer(&mai)), 0, uintptr(unsafe.Pointer(&mem))); res != vkSuccess {
+	if res := vkCall(vk.fnAllocateMemory, vk.dev, pinPtr(&pin, &mai), 0, pinPtr(&pin, &mem)); res != vkSuccess {
 		vkCall(vk.fnDestroyImage, vk.dev, uintptr(img), 0)
 		return nil, fmt.Errorf("vkAllocateMemory(dmabuf): %d", res)
 	}
@@ -810,7 +845,7 @@ func (vk *headlessVK) allocDMABufImage(width, height int32, drmFmt uint32, vkFmt
 
 	// Query which modifier the driver picked and per-plane offsets/pitches.
 	modProps := vkImageDrmFormatModifierPropertiesEXT{sType: vkStructureTypeImageDrmFormatModifierPropertiesEXT}
-	if res := vkCall(vk.fnGetImageDrmFormatModifierProps, vk.dev, uintptr(img), uintptr(unsafe.Pointer(&modProps))); res != vkSuccess {
+	if res := vkCall(vk.fnGetImageDrmFormatModifierProps, vk.dev, uintptr(img), pinPtr(&pin, &modProps)); res != vkSuccess {
 		vkCall(vk.fnFreeMemory, vk.dev, uintptr(mem), 0)
 		vkCall(vk.fnDestroyImage, vk.dev, uintptr(img), 0)
 		return nil, fmt.Errorf("vkGetImageDrmFormatModifierPropertiesEXT: %d", res)
@@ -822,7 +857,7 @@ func (vk *headlessVK) allocDMABufImage(width, height int32, drmFmt uint32, vkFmt
 		handleType: vkExternalMemoryHandleTypeDMABufEXT,
 	}
 	var dmaFD int32 = -1
-	if res := vkCall(vk.fnGetMemoryFdKHR, vk.dev, uintptr(unsafe.Pointer(&getFD)), uintptr(unsafe.Pointer(&dmaFD))); res != vkSuccess || dmaFD < 0 {
+	if res := vkCall(vk.fnGetMemoryFdKHR, vk.dev, pinPtr(&pin, &getFD), pinPtr(&pin, &dmaFD)); res != vkSuccess || dmaFD < 0 {
 		vkCall(vk.fnFreeMemory, vk.dev, uintptr(mem), 0)
 		vkCall(vk.fnDestroyImage, vk.dev, uintptr(img), 0)
 		return nil, fmt.Errorf("vkGetMemoryFdKHR: %d", res)
@@ -836,7 +871,7 @@ func (vk *headlessVK) allocDMABufImage(width, height int32, drmFmt uint32, vkFmt
 	for p := uint32(0); p < planeCount; p++ {
 		sub := vkImageSubresource{aspectMask: vkImageAspectMemoryPlane0BitEXT << p}
 		var layout vkSubresourceLayout
-		vkCall(vk.fnGetImageSubresourceLayout, vk.dev, uintptr(img), uintptr(unsafe.Pointer(&sub)), uintptr(unsafe.Pointer(&layout)))
+		vkCall(vk.fnGetImageSubresourceLayout, vk.dev, uintptr(img), pinPtr(&pin, &sub), pinPtr(&pin, &layout))
 		planes[p] = dmabuf.Plane{
 			FD:     int(dmaFD),
 			Offset: uint32(layout.offset),
@@ -888,6 +923,9 @@ func (vk *headlessVK) renderClear(g *gpuImage, r, gr, b, a float32, waitSyncFile
 	}
 	defer closeWait()
 
+	var pin runtime.Pinner
+	defer pin.Unpin()
+
 	// Wait for command buffer reuse before recording (simple single-CB demo).
 	vkCall(vk.fnDeviceWaitIdle, vk.dev)
 	vkCall(vk.fnResetCommandBuffer, vk.cmdBuf, 0)
@@ -896,7 +934,7 @@ func (vk *headlessVK) renderClear(g *gpuImage, r, gr, b, a float32, waitSyncFile
 		sType: vkStructureTypeCommandBufferBeginInfo,
 		flags: vkCommandBufferUsageOneTimeSubmit,
 	}
-	if res := vkCall(vk.fnBeginCommandBuffer, vk.cmdBuf, uintptr(unsafe.Pointer(&cbi))); res != vkSuccess {
+	if res := vkCall(vk.fnBeginCommandBuffer, vk.cmdBuf, pinPtr(&pin, &cbi)); res != vkSuccess {
 		return -1, fmt.Errorf("vkBeginCommandBuffer: %d", res)
 	}
 
@@ -917,12 +955,12 @@ func (vk *headlessVK) renderClear(g *gpuImage, r, gr, b, a float32, waitSyncFile
 	}
 	vkCall(vk.fnCmdPipelineBarrier, vk.cmdBuf,
 		vkPipelineStageTopOfPipeBit, vkPipelineStageTransferBit, 0,
-		0, 0, 0, 0, 1, uintptr(unsafe.Pointer(&toTransfer)),
+		0, 0, 0, 0, 1, pinPtr(&pin, &toTransfer),
 	)
 
 	clearColor := [4]float32{r, gr, b, a}
 	vkCall(vk.fnCmdClearColorImage, vk.cmdBuf, uintptr(g.image), vkImageLayoutTransferDstOptimal,
-		uintptr(unsafe.Pointer(&clearColor)), 1, uintptr(unsafe.Pointer(&subRange)),
+		pinPtr(&pin, &clearColor), 1, pinPtr(&pin, &subRange),
 	)
 
 	toPresent := vkImageMemoryBarrier{
@@ -938,13 +976,15 @@ func (vk *headlessVK) renderClear(g *gpuImage, r, gr, b, a float32, waitSyncFile
 	}
 	vkCall(vk.fnCmdPipelineBarrier, vk.cmdBuf,
 		vkPipelineStageTransferBit, vkPipelineStageBottomOfPipeBit, 0,
-		0, 0, 0, 0, 1, uintptr(unsafe.Pointer(&toPresent)),
+		0, 0, 0, 0, 1, pinPtr(&pin, &toPresent),
 	)
 
 	if res := vkCall(vk.fnEndCommandBuffer, vk.cmdBuf); res != vkSuccess {
 		return -1, fmt.Errorf("vkEndCommandBuffer: %d", res)
 	}
 
+	pin.Pin(&vk.cmdBuf)
+	pin.Pin(&vk.signalSem)
 	submit := vkSubmitInfo{
 		sType:                vkStructureTypeSubmitInfo,
 		commandBufferCount:   1,
@@ -961,18 +1001,19 @@ func (vk *headlessVK) renderClear(g *gpuImage, r, gr, b, a float32, waitSyncFile
 			handleType: vkExternalSemaphoreHandleTypeSyncFD,
 			fd:         int32(waitSyncFileFD),
 		}
-		if res := vkCall(vk.fnImportSemaphoreFdKHR, vk.dev, uintptr(unsafe.Pointer(&imp))); res == vkSuccess {
-			// Ownership of waitSyncFileFD transferred to Vulkan on success.
-			waitSyncFileFD = -1
-			submit.waitSemaphoreCount = 1
-			submit.pWaitSemaphores = &vk.waitSem
-			submit.pWaitDstStageMask = &waitStage
-		} else {
-			closeWait()
+		if res := vkCall(vk.fnImportSemaphoreFdKHR, vk.dev, pinPtr(&pin, &imp)); res != vkSuccess {
+			return -1, fmt.Errorf("vkImportSemaphoreFdKHR: %d", res)
 		}
+		// Ownership of waitSyncFileFD transferred to Vulkan on success.
+		waitSyncFileFD = -1
+		pin.Pin(&vk.waitSem)
+		pin.Pin(&waitStage)
+		submit.waitSemaphoreCount = 1
+		submit.pWaitSemaphores = &vk.waitSem
+		submit.pWaitDstStageMask = &waitStage
 	}
 
-	if res := vkCall(vk.fnQueueSubmit, vk.queue, 1, uintptr(unsafe.Pointer(&submit)), 0); res != vkSuccess {
+	if res := vkCall(vk.fnQueueSubmit, vk.queue, 1, pinPtr(&pin, &submit), 0); res != vkSuccess {
 		return -1, fmt.Errorf("vkQueueSubmit: %d", res)
 	}
 
@@ -982,7 +1023,7 @@ func (vk *headlessVK) renderClear(g *gpuImage, r, gr, b, a float32, waitSyncFile
 		handleType: vkExternalSemaphoreHandleTypeSyncFD,
 	}
 	var outFD int32 = -1
-	if res := vkCall(vk.fnGetSemaphoreFdKHR, vk.dev, uintptr(unsafe.Pointer(&getSem)), uintptr(unsafe.Pointer(&outFD))); res != vkSuccess {
+	if res := vkCall(vk.fnGetSemaphoreFdKHR, vk.dev, pinPtr(&pin, &getSem), pinPtr(&pin, &outFD)); res != vkSuccess {
 		return -1, fmt.Errorf("vkGetSemaphoreFdKHR: %d", res)
 	}
 	return int(outFD), nil
