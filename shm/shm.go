@@ -9,6 +9,7 @@ import (
 	"math"
 	"sync"
 
+	"github.com/ekesti/wlx"
 	"github.com/ekesti/wlx/proto/core"
 	"golang.org/x/sys/unix"
 )
@@ -49,6 +50,7 @@ func NewPool(shm core.Shm, size int) (*Pool, error) {
 }
 
 // Bytes returns the mapped backing memory of the pool.
+// The returned slice is only valid until the next Resize or Close call.
 func (p *Pool) Bytes() []byte { return p.mem }
 
 // Size returns the current byte size of the pool.
@@ -113,7 +115,8 @@ type Buffer struct {
 	Format uint32
 
 	pool      *Pool
-	busy      bool
+	inUse     bool // checked out by CPU writer via Ring.Acquire
+	busy      bool // owned by compositor until wl_buffer.release
 	retired   bool
 	destroyed bool
 }
@@ -136,7 +139,41 @@ type Ring struct {
 	mu       sync.Mutex
 	shm      core.Shm
 	maxSlots int
+	closed   bool
 	slots    []*Buffer
+}
+
+func bytesPerPixel(format uint32) (int64, bool) {
+	switch format {
+	case core.ShmFormatArgb8888, core.ShmFormatXrgb8888,
+		core.ShmFormatAbgr8888, core.ShmFormatXbgr8888,
+		core.ShmFormatRgba8888, core.ShmFormatRgbx8888,
+		core.ShmFormatBgra8888, core.ShmFormatBgrx8888,
+		core.ShmFormatXrgb2101010, core.ShmFormatXbgr2101010,
+		core.ShmFormatRgbx1010102, core.ShmFormatBgrx1010102,
+		core.ShmFormatArgb2101010, core.ShmFormatAbgr2101010,
+		core.ShmFormatRgba1010102, core.ShmFormatBgra1010102:
+		return 4, true
+	case core.ShmFormatXrgb16161616f, core.ShmFormatXbgr16161616f,
+		core.ShmFormatArgb16161616f, core.ShmFormatAbgr16161616f,
+		core.ShmFormatXrgb16161616, core.ShmFormatXbgr16161616,
+		core.ShmFormatArgb16161616, core.ShmFormatAbgr16161616:
+		return 8, true
+	case core.ShmFormatRgb888, core.ShmFormatBgr888:
+		return 3, true
+	case core.ShmFormatRgb565, core.ShmFormatBgr565,
+		core.ShmFormatXrgb4444, core.ShmFormatXbgr4444,
+		core.ShmFormatRgbx4444, core.ShmFormatBgrx4444,
+		core.ShmFormatArgb4444, core.ShmFormatAbgr4444,
+		core.ShmFormatRgba4444, core.ShmFormatBgra4444,
+		core.ShmFormatXrgb1555, core.ShmFormatXbgr1555,
+		core.ShmFormatRgbx5551, core.ShmFormatBgrx5551,
+		core.ShmFormatArgb1555, core.ShmFormatAbgr1555,
+		core.ShmFormatRgba5551, core.ShmFormatBgra5551:
+		return 2, true
+	default:
+		return 0, false
+	}
 }
 
 // NewRing creates an SHM buffer ring on shm. maxSlots defaults to 3 if <= 0.
@@ -147,26 +184,35 @@ func NewRing(shm core.Shm, maxSlots int) *Ring {
 	return &Ring{shm: shm, maxSlots: maxSlots}
 }
 
-// Acquire returns an idle Buffer matching (width, height, format), creating one
-// up to maxSlots if needed. Returns nil if all slots are currently busy with the
-// compositor.
+// Acquire reserves an idle Buffer matching (width, height, format), creating one
+// up to maxSlots if needed. Returns nil if all slots are currently busy or in use.
 //
-// After attaching and committing the returned Buffer to a wl_surface, call
-// MarkCommitted(buf) so the Ring tracks compositor ownership until wl_buffer.release.
+// After drawing into buf.Pixels() and attaching buf.WL to a wl_surface, call
+// MarkCommitted(buf) right before wl_surface.commit so compositor ownership is
+// recorded before wl_buffer.release can arrive. If the frame is abandoned or
+// commit fails, call Cancel(buf).
 func (r *Ring) Acquire(width, height int32, format uint32) (*Buffer, error) {
 	if width <= 0 || height <= 0 {
 		return nil, fmt.Errorf("wlx/shm: invalid dimensions %dx%d", width, height)
 	}
+	bpp, ok := bytesPerPixel(format)
+	if !ok {
+		return nil, fmt.Errorf("%w: unsupported wl_shm format %#x", wlx.ErrUnsupported, format)
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closed {
+		return nil, wlx.ErrDestroyed
+	}
 
-	// Retire buffers with mismatched geometry/format; destroy idle ones now.
+	// Retire buffers with mismatched geometry/format; destroy only ones neither
+	// held by a writer nor owned by the compositor.
 	kept := r.slots[:0]
 	for _, b := range r.slots {
 		if b.Width != width || b.Height != height || b.Format != format {
 			b.retired = true
-			if !b.busy {
+			if !b.busy && !b.inUse {
 				destroyBufferLocked(b)
 				continue
 			}
@@ -182,7 +228,8 @@ func (r *Ring) Acquire(width, height int32, format uint32) (*Buffer, error) {
 			continue
 		}
 		activeCount++
-		if !b.busy {
+		if !b.busy && !b.inUse {
+			b.inUse = true
 			return b, nil
 		}
 	}
@@ -191,7 +238,7 @@ func (r *Ring) Acquire(width, height int32, format uint32) (*Buffer, error) {
 		return nil, nil
 	}
 
-	stride64 := int64(width) * 4
+	stride64 := int64(width) * bpp
 	size64 := stride64 * int64(height)
 	if stride64 > math.MaxInt32 || size64 <= 0 || size64 > math.MaxInt32 {
 		return nil, fmt.Errorf("wlx/shm: dimensions %dx%d overflow wl_shm_pool size", width, height)
@@ -215,6 +262,7 @@ func (r *Ring) Acquire(width, height int32, format uint32) (*Buffer, error) {
 		Stride: stride,
 		Format: format,
 		pool:   pool,
+		inUse:  true,
 	}
 	wlBuf.SetListener(core.BufferListener{
 		Release: func() {
@@ -225,36 +273,72 @@ func (r *Ring) Acquire(width, height int32, format uint32) (*Buffer, error) {
 	return b, nil
 }
 
-// MarkCommitted marks b as owned by the compositor until wl_buffer.release fires.
+// MarkCommitted transfers b from CPU-writer ownership to compositor ownership
+// until wl_buffer.release fires. Call immediately before wl_surface.commit.
 func (r *Ring) MarkCommitted(b *Buffer) {
+	if b == nil {
+		return
+	}
 	r.mu.Lock()
+	b.inUse = false
+	if r.closed {
+		r.removeAndDestroyLocked(b)
+		r.mu.Unlock()
+		return
+	}
 	b.busy = true
 	r.mu.Unlock()
+}
+
+// Cancel relinquishes an acquired Buffer that was not committed (or whose commit
+// failed), destroying it if it was retired in the meantime.
+func (r *Ring) Cancel(b *Buffer) {
+	if b == nil {
+		return
+	}
+	r.mu.Lock()
+	b.inUse = false
+	b.busy = false
+	if b.retired && !b.destroyed {
+		r.removeAndDestroyLocked(b)
+	}
+	r.mu.Unlock()
+}
+
+func (r *Ring) removeAndDestroyLocked(b *Buffer) {
+	for i, s := range r.slots {
+		if s == b {
+			r.slots = append(r.slots[:i], r.slots[i+1:]...)
+			break
+		}
+	}
+	destroyBufferLocked(b)
 }
 
 func (r *Ring) onRelease(b *Buffer) {
 	r.mu.Lock()
 	b.busy = false
-	if b.retired && !b.destroyed {
-		for i, s := range r.slots {
-			if s == b {
-				r.slots = append(r.slots[:i], r.slots[i+1:]...)
-				break
-			}
-		}
-		destroyBufferLocked(b)
+	if b.retired && !b.inUse && !b.destroyed {
+		r.removeAndDestroyLocked(b)
 	}
 	r.mu.Unlock()
 }
 
-// Close destroys all buffers and pools owned by the Ring.
+// Close destroys idle/compositor-owned buffers and retires any buffer currently
+// checked out by a writer so its mapping stays valid until Cancel/MarkCommitted.
 func (r *Ring) Close() {
 	r.mu.Lock()
-	slots := r.slots
-	r.slots = nil
-	for _, b := range slots {
-		destroyBufferLocked(b)
+	r.closed = true
+	kept := r.slots[:0]
+	for _, b := range r.slots {
+		b.retired = true
+		if b.inUse {
+			kept = append(kept, b)
+		} else {
+			destroyBufferLocked(b)
+		}
 	}
+	r.slots = kept
 	r.mu.Unlock()
 }
 
