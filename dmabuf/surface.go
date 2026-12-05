@@ -3,6 +3,7 @@
 package dmabuf
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -18,9 +19,10 @@ type Slot struct {
 	WL core.Buffer
 
 	mu                  sync.Mutex
-	primaryFD           int
+	dmabufFDs           []int // distinct backing DMA-BUF FDs (implicit sync)
 	releaseTL           *Timeline
 	pendingReleasePoint uint64
+	acquired            bool
 	busy                bool
 	destroyed           bool
 }
@@ -91,8 +93,7 @@ func (s *Surface) RegisterSlot(desc BufferDesc) (*Slot, error) {
 	}
 
 	sl := &Slot{
-		WL:        wlBuf,
-		primaryFD: -1,
+		WL: wlBuf,
 	}
 
 	if s.explicit {
@@ -105,12 +106,33 @@ func (s *Surface) RegisterSlot(desc BufferDesc) (*Slot, error) {
 		return sl, nil
 	}
 
-	dupFD, err := unix.FcntlInt(uintptr(desc.Planes[0].FD), unix.F_DUPFD_CLOEXEC, 0)
-	if err != nil {
-		_ = wlBuf.Destroy()
-		return nil, fmt.Errorf("wlx/dmabuf: dup primary fd: %w", err)
+	// Retain a CLOEXEC dup for every distinct backing DMA-BUF allocation across
+	// planes (single-FD multi-plane modifiers deduplicate to 1 FD; disjoint
+	// multi-plane buffers like NV12 keep one FD per backing allocation).
+	type fdKey struct {
+		dev uint64
+		ino uint64
 	}
-	sl.primaryFD = dupFD
+	seen := make(map[fdKey]struct{}, len(desc.Planes))
+	for i, pl := range desc.Planes {
+		var st unix.Stat_t
+		if err := unix.Fstat(pl.FD, &st); err == nil {
+			key := fdKey{dev: uint64(st.Dev), ino: st.Ino}
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+		}
+		dupFD, err := unix.FcntlInt(uintptr(pl.FD), unix.F_DUPFD_CLOEXEC, 0)
+		if err != nil {
+			for _, f := range sl.dmabufFDs {
+				_ = unix.Close(f)
+			}
+			_ = wlBuf.Destroy()
+			return nil, fmt.Errorf("wlx/dmabuf: dup plane %d fd: %w", i, err)
+		}
+		sl.dmabufFDs = append(sl.dmabufFDs, dupFD)
+	}
 	wlBuf.SetListener(core.BufferListener{
 		Release: func() {
 			sl.mu.Lock()
@@ -121,15 +143,44 @@ func (s *Surface) RegisterSlot(desc BufferDesc) (*Slot, error) {
 	return sl, nil
 }
 
-// AcquireWaitSyncFile checks whether sl is ready to be rendered into again and
-// optionally returns a Linux sync_file FD (caller must close) that the GPU must
-// wait on before writing to the buffer. Pass timeout == 0 for a non-blocking
-// poll or < 0 to wait indefinitely (explicit sync).
+func isSyncFileBridgeUnsupported(err error) bool {
+	return errors.Is(err, unix.ENOTTY) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP)
+}
+
+func pollDMABufWriteReady(fds []int) (bool, error) {
+	var pfds [4]unix.PollFd
+	n := min(len(fds), len(pfds))
+	for i := 0; i < n; i++ {
+		pfds[i] = unix.PollFd{Fd: int32(fds[i]), Events: unix.POLLOUT}
+	}
+	for {
+		_, err := unix.Poll(pfds[:n], 0)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		for i := 0; i < n; i++ {
+			if pfds[i].Revents&unix.POLLOUT == 0 {
+				return false, nil
+			}
+		}
+		return true, nil
+	}
+}
+
+// AcquireWaitSyncFile reserves sl for the next frame and optionally returns a
+// Linux sync_file FD (caller must close) that the GPU must wait on before
+// writing to the buffer. Pass timeout == 0 for a non-blocking poll or < 0 to
+// wait indefinitely (explicit sync).
 //
 // Returns (fd, ready, err):
-//   - ready == false means the compositor still owns sl (caller should pick
-//     another slot or dispatch more events).
+//   - ready == false means sl is still owned by the compositor or another
+//     in-flight acquisition (caller should pick another slot or dispatch events).
 //   - ready == true and fd < 0 means no GPU wait is needed (e.g. first use).
+//
+// After a ready == true return, the caller owns sl until Present or CancelAcquire.
 func (s *Surface) AcquireWaitSyncFile(sl *Slot, timeout time.Duration) (int, bool, error) {
 	sl.mu.Lock()
 	defer sl.mu.Unlock()
@@ -137,9 +188,13 @@ func (s *Surface) AcquireWaitSyncFile(sl *Slot, timeout time.Duration) (int, boo
 	if sl.destroyed {
 		return -1, false, wlx.ErrDestroyed
 	}
+	if sl.acquired {
+		return -1, false, nil
+	}
 
 	if s.explicit {
 		if sl.pendingReleasePoint == 0 {
+			sl.acquired = true
 			return -1, true, nil
 		}
 		fd, err := sl.releaseTL.ExportReleaseSyncFile(sl.pendingReleasePoint, timeout)
@@ -149,20 +204,60 @@ func (s *Surface) AcquireWaitSyncFile(sl *Slot, timeout time.Duration) (int, boo
 			}
 			return -1, false, err
 		}
-		sl.pendingReleasePoint = 0
+		// Keep sl.pendingReleasePoint intact until Present overwrites it so
+		// CancelAcquire preserves the release dependency across cancelled frames.
+		sl.acquired = true
 		return fd, true, nil
 	}
 
 	if sl.busy {
 		return -1, false, nil
 	}
-	fd, err := ExportDMABufSyncFile(sl.primaryFD, SyncWrite)
-	if err != nil {
-		// Older kernels (< 5.20) or drivers without DMA_BUF_IOCTL_EXPORT_SYNC_FILE:
-		// wl_buffer.release already fired, so proceed without an explicit wait FD.
-		return -1, true, nil
+	mergedFD := -1
+	for _, dfd := range sl.dmabufFDs {
+		fd, err := ExportDMABufSyncFile(dfd, SyncWrite)
+		if err != nil {
+			if mergedFD >= 0 {
+				_ = unix.Close(mergedFD)
+			}
+			if isSyncFileBridgeUnsupported(err) {
+				ready, perr := pollDMABufWriteReady(sl.dmabufFDs)
+				if perr != nil {
+					return -1, false, perr
+				}
+				if !ready {
+					return -1, false, nil
+				}
+				sl.acquired = true
+				return -1, true, nil
+			}
+			return -1, false, err
+		}
+		if mergedFD < 0 {
+			mergedFD = fd
+			continue
+		}
+		next, merr := MergeSyncFiles(mergedFD, fd)
+		_ = unix.Close(mergedFD)
+		_ = unix.Close(fd)
+		if merr != nil {
+			return -1, false, merr
+		}
+		mergedFD = next
 	}
-	return fd, true, nil
+	sl.acquired = true
+	return mergedFD, true, nil
+}
+
+// CancelAcquire relinquishes an acquired slot without presenting it, preserving
+// any prior explicit release dependency.
+func (s *Surface) CancelAcquire(sl *Slot) {
+	if sl == nil {
+		return
+	}
+	sl.mu.Lock()
+	sl.acquired = false
+	sl.mu.Unlock()
 }
 
 // Present attaches sl to the surface, wires acquire/release synchronization,
@@ -202,15 +297,21 @@ func (s *Surface) Present(sl *Slot, width, height int32, acquireSyncFileFD int) 
 		}
 		relPt = sl.releaseTL.NextPoint()
 	} else if acquireSyncFileFD >= 0 {
-		if err := ImportDMABufSyncFile(sl.primaryFD, acquireSyncFileFD, SyncWrite); err != nil {
-			return err
+		for _, dfd := range sl.dmabufFDs {
+			if err := ImportDMABufSyncFile(dfd, acquireSyncFileFD, SyncWrite); err != nil {
+				return err
+			}
 		}
 	}
 
 	if err := s.surf.Attach(sl.WL, 0, 0); err != nil {
 		return err
 	}
-	if err := s.surf.DamageBuffer(0, 0, width, height); err != nil {
+	if s.surf.Version() >= 4 {
+		if err := s.surf.DamageBuffer(0, 0, width, height); err != nil {
+			return err
+		}
+	} else if err := s.surf.Damage(0, 0, width, height); err != nil {
 		return err
 	}
 	if s.explicit {
@@ -220,15 +321,20 @@ func (s *Surface) Present(sl *Slot, width, height int32, acquireSyncFileFD int) 
 		if err := sl.releaseTL.SetReleasePoint(s.syncSurf, relPt); err != nil {
 			return err
 		}
+	} else {
+		// Mark busy before Commit so a concurrent wl_buffer.release cannot be lost.
+		sl.busy = true
 	}
 
 	if err := s.surf.Commit(); err != nil {
+		if !s.explicit {
+			sl.busy = false
+		}
 		return err
 	}
+	sl.acquired = false
 	if s.explicit {
 		sl.pendingReleasePoint = relPt
-	} else {
-		sl.busy = true
 	}
 	return nil
 }
@@ -248,8 +354,8 @@ func (s *Surface) DestroySlot(sl *Slot) {
 	sl.WL = core.Buffer{}
 	relTL := sl.releaseTL
 	sl.releaseTL = nil
-	pfd := sl.primaryFD
-	sl.primaryFD = -1
+	fds := sl.dmabufFDs
+	sl.dmabufFDs = nil
 	sl.mu.Unlock()
 
 	if !wlBuf.IsZero() {
@@ -258,8 +364,10 @@ func (s *Surface) DestroySlot(sl *Slot) {
 	if relTL != nil {
 		_ = relTL.Close()
 	}
-	if pfd >= 0 {
-		_ = unix.Close(pfd)
+	for _, fd := range fds {
+		if fd >= 0 {
+			_ = unix.Close(fd)
+		}
 	}
 }
 

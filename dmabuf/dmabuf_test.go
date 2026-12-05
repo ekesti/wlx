@@ -326,4 +326,55 @@ func TestDMABufValidationAndShortFormatTableNoSIGBUS(t *testing.T) {
 	if _, err := dmSurf.RegisterSlot(dmabuf.BufferDesc{Width: 16, Height: 16, Planes: []dmabuf.Plane{{FD: 0}}}); err != wlx.ErrDestroyed {
 		t.Fatalf("RegisterSlot after Close = %v, want ErrDestroyed", err)
 	}
+
+	// Feedback.PreferredDevice prefers the sampling tranche over scanout-only for dmabuf v6 (MainDevice == 0).
+	fbV6 := &dmabuf.Feedback{
+		Tranches: []dmabuf.Tranche{
+			{TargetDevice: dmabuf.DevID(unix.Mkdev(226, 129)), Flags: wp.LinuxDmabufFeedbackV1TrancheFlagsScanout},
+			{TargetDevice: dmabuf.DevID(unix.Mkdev(226, 128)), Flags: wp.LinuxDmabufFeedbackV1TrancheFlagsSampling},
+		},
+	}
+	if got := fbV6.PreferredDevice(); got != dmabuf.DevID(unix.Mkdev(226, 128)) {
+		t.Fatalf("PreferredDevice() = %v, want sampling device 226:128", got)
+	}
+}
+
+func TestMergeSyncFilesKernel(t *testing.T) {
+	path, err := dmabuf.FindRenderNode(0)
+	if err != nil {
+		t.Skipf("no DRM render node: %v", err)
+	}
+	node, err := dmabuf.OpenRenderNode(path)
+	if err != nil {
+		t.Skipf("open %s: %v", path, err)
+	}
+	defer node.Close()
+
+	h1, err := node.CreateSyncobj(true)
+	if err != nil {
+		t.Fatalf("CreateSyncobj 1: %v", err)
+	}
+	defer node.DestroySyncobj(h1)
+	h2, err := node.CreateSyncobj(true)
+	if err != nil {
+		t.Fatalf("CreateSyncobj 2: %v", err)
+	}
+	defer node.DestroySyncobj(h2)
+
+	sf1, err := node.ExportSyncFile(h1)
+	if err != nil {
+		t.Fatalf("ExportSyncFile 1: %v", err)
+	}
+	defer unix.Close(sf1)
+	sf2, err := node.ExportSyncFile(h2)
+	if err != nil {
+		t.Fatalf("ExportSyncFile 2: %v", err)
+	}
+	defer unix.Close(sf2)
+
+	merged, err := dmabuf.MergeSyncFiles(sf1, sf2)
+	if err != nil {
+		t.Fatalf("MergeSyncFiles: %v", err)
+	}
+	_ = unix.Close(merged)
 }

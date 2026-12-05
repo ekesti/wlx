@@ -120,6 +120,17 @@ type dmaBufSyncFile struct {
 	fd    int32
 }
 
+// Linux sync_file UAPI (linux/sync_file.h).
+type syncMergeData struct {
+	name  [32]byte
+	fd2   int32
+	fence int32
+	flags uint32
+	pad   uint32
+}
+
+const syncIOCMagic = '>'
+
 var (
 	ioctlSyncobjCreate         = ioc(iocRW, drmIOCTLBase, 0xBF, unsafe.Sizeof(drmSyncobjCreate{}))
 	ioctlSyncobjDestroy        = ioc(iocRW, drmIOCTLBase, 0xC0, unsafe.Sizeof(drmSyncobjDestroy{}))
@@ -134,6 +145,8 @@ var (
 	ioctlDMABufSync           = ioc(iocWrite, dmaBufIOCTLBase, 0, unsafe.Sizeof(dmaBufSync{}))
 	ioctlDMABufExportSyncFile = ioc(iocRW, dmaBufIOCTLBase, 2, unsafe.Sizeof(dmaBufSyncFile{}))
 	ioctlDMABufImportSyncFile = ioc(iocWrite, dmaBufIOCTLBase, 3, unsafe.Sizeof(dmaBufSyncFile{}))
+
+	ioctlSyncMerge = ioc(iocRW, syncIOCMagic, 3, unsafe.Sizeof(syncMergeData{}))
 )
 
 func doIoctl(fd int, req uintptr, arg unsafe.Pointer) error {
@@ -155,6 +168,7 @@ type SyncobjHandle uint32
 // DRMNode wraps an open /dev/dri/renderD* file descriptor for pure-Go DRM
 // syncobj timeline operations (zero libdrm C dependency).
 type DRMNode struct {
+	mu   sync.RWMutex
 	fd   int
 	path string
 }
@@ -177,16 +191,36 @@ func OpenRenderNodeForDevice(dev DevID) (*DRMNode, error) {
 	return OpenRenderNode(path)
 }
 
-func (n *DRMNode) FD() int      { return n.fd }
+// FD returns the borrowed render node file descriptor (or -1 if closed).
+func (n *DRMNode) FD() int {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.fd
+}
+
 func (n *DRMNode) Path() string { return n.path }
 
 func (n *DRMNode) Close() error {
-	if n == nil || n.fd < 0 {
+	if n == nil {
 		return nil
 	}
-	err := unix.Close(n.fd)
+	n.mu.Lock()
+	fd := n.fd
 	n.fd = -1
-	return err
+	n.mu.Unlock()
+	if fd < 0 {
+		return nil
+	}
+	return unix.Close(fd)
+}
+
+func (n *DRMNode) ioctl(req uintptr, arg unsafe.Pointer) error {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	if n.fd < 0 {
+		return wlx.ErrDestroyed
+	}
+	return doIoctl(n.fd, req, arg)
 }
 
 // CreateSyncobj allocates a new DRM syncobj handle on this render node.
@@ -195,7 +229,7 @@ func (n *DRMNode) CreateSyncobj(signaled bool) (SyncobjHandle, error) {
 	if signaled {
 		arg.flags = SyncobjCreateSignaled
 	}
-	if err := doIoctl(n.fd, ioctlSyncobjCreate, unsafe.Pointer(&arg)); err != nil {
+	if err := n.ioctl(ioctlSyncobjCreate, unsafe.Pointer(&arg)); err != nil {
 		return 0, fmt.Errorf("wlx/dmabuf: DRM_IOCTL_SYNCOBJ_CREATE: %w", err)
 	}
 	return SyncobjHandle(arg.handle), nil
@@ -207,14 +241,14 @@ func (n *DRMNode) DestroySyncobj(h SyncobjHandle) error {
 		return nil
 	}
 	arg := drmSyncobjDestroy{handle: uint32(h)}
-	return doIoctl(n.fd, ioctlSyncobjDestroy, unsafe.Pointer(&arg))
+	return n.ioctl(ioctlSyncobjDestroy, unsafe.Pointer(&arg))
 }
 
 // ExportSyncobjFD exports h as a raw DRM syncobj FD suitable for
 // wp_linux_drm_syncobj_manager_v1.import_timeline.
 func (n *DRMNode) ExportSyncobjFD(h SyncobjHandle) (int, error) {
 	arg := drmSyncobjHandle{handle: uint32(h)}
-	if err := doIoctl(n.fd, ioctlSyncobjHandleToFD, unsafe.Pointer(&arg)); err != nil {
+	if err := n.ioctl(ioctlSyncobjHandleToFD, unsafe.Pointer(&arg)); err != nil {
 		return -1, fmt.Errorf("wlx/dmabuf: DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD: %w", err)
 	}
 	return int(arg.fd), nil
@@ -223,7 +257,7 @@ func (n *DRMNode) ExportSyncobjFD(h SyncobjHandle) (int, error) {
 // ImportSyncobjFD imports a raw DRM syncobj FD as a handle on this render node.
 func (n *DRMNode) ImportSyncobjFD(fd int) (SyncobjHandle, error) {
 	arg := drmSyncobjHandle{fd: int32(fd)}
-	if err := doIoctl(n.fd, ioctlSyncobjFDToHandle, unsafe.Pointer(&arg)); err != nil {
+	if err := n.ioctl(ioctlSyncobjFDToHandle, unsafe.Pointer(&arg)); err != nil {
 		return 0, fmt.Errorf("wlx/dmabuf: DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE: %w", err)
 	}
 	return SyncobjHandle(arg.handle), nil
@@ -237,7 +271,7 @@ func (n *DRMNode) ImportSyncFile(h SyncobjHandle, syncFileFD int) error {
 		flags:  syncobjFDToHandleImportSyncFile,
 		fd:     int32(syncFileFD),
 	}
-	if err := doIoctl(n.fd, ioctlSyncobjFDToHandle, unsafe.Pointer(&arg)); err != nil {
+	if err := n.ioctl(ioctlSyncobjFDToHandle, unsafe.Pointer(&arg)); err != nil {
 		return fmt.Errorf("wlx/dmabuf: DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE(IMPORT_SYNC_FILE): %w", err)
 	}
 	return nil
@@ -250,7 +284,7 @@ func (n *DRMNode) ExportSyncFile(h SyncobjHandle) (int, error) {
 		handle: uint32(h),
 		flags:  syncobjHandleToFDExportSyncFile,
 	}
-	if err := doIoctl(n.fd, ioctlSyncobjHandleToFD, unsafe.Pointer(&arg)); err != nil {
+	if err := n.ioctl(ioctlSyncobjHandleToFD, unsafe.Pointer(&arg)); err != nil {
 		return -1, fmt.Errorf("wlx/dmabuf: DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD(EXPORT_SYNC_FILE): %w", err)
 	}
 	return int(arg.fd), nil
@@ -265,7 +299,7 @@ func (n *DRMNode) Transfer(dst SyncobjHandle, dstPoint uint64, src SyncobjHandle
 		srcPoint:  srcPoint,
 		dstPoint:  dstPoint,
 	}
-	if err := doIoctl(n.fd, ioctlSyncobjTransfer, unsafe.Pointer(&arg)); err != nil {
+	if err := n.ioctl(ioctlSyncobjTransfer, unsafe.Pointer(&arg)); err != nil {
 		return fmt.Errorf("wlx/dmabuf: DRM_IOCTL_SYNCOBJ_TRANSFER: %w", err)
 	}
 	return nil
@@ -281,6 +315,11 @@ func (n *DRMNode) TimelineWait(handles []SyncobjHandle, points []uint64, timeout
 	if len(handles) == 0 || len(handles) != len(points) {
 		return 0, fmt.Errorf("wlx/dmabuf: TimelineWait mismatched slice lengths")
 	}
+	var pin runtime.Pinner
+	pin.Pin(&handles[0])
+	pin.Pin(&points[0])
+	defer pin.Unpin()
+
 	arg := drmSyncobjTimelineWait{
 		handles:      uint64(uintptr(unsafe.Pointer(&handles[0]))),
 		points:       uint64(uintptr(unsafe.Pointer(&points[0]))),
@@ -288,10 +327,7 @@ func (n *DRMNode) TimelineWait(handles []SyncobjHandle, points []uint64, timeout
 		countHandles: uint32(len(handles)),
 		flags:        flags,
 	}
-	err := doIoctl(n.fd, ioctlSyncobjTimelineWait, unsafe.Pointer(&arg))
-	runtime.KeepAlive(handles)
-	runtime.KeepAlive(points)
-	if err != nil {
+	if err := n.ioctl(ioctlSyncobjTimelineWait, unsafe.Pointer(&arg)); err != nil {
 		return 0, err
 	}
 	return arg.firstSignaled, nil
@@ -302,15 +338,17 @@ func (n *DRMNode) TimelineSignal(handles []SyncobjHandle, points []uint64) error
 	if len(handles) == 0 || len(handles) != len(points) {
 		return fmt.Errorf("wlx/dmabuf: TimelineSignal mismatched slice lengths")
 	}
+	var pin runtime.Pinner
+	pin.Pin(&handles[0])
+	pin.Pin(&points[0])
+	defer pin.Unpin()
+
 	arg := drmSyncobjTimelineArray{
 		handles:      uint64(uintptr(unsafe.Pointer(&handles[0]))),
 		points:       uint64(uintptr(unsafe.Pointer(&points[0]))),
 		countHandles: uint32(len(handles)),
 	}
-	err := doIoctl(n.fd, ioctlSyncobjTimelineSignal, unsafe.Pointer(&arg))
-	runtime.KeepAlive(handles)
-	runtime.KeepAlive(points)
-	return err
+	return n.ioctl(ioctlSyncobjTimelineSignal, unsafe.Pointer(&arg))
 }
 
 // TimelineQuery queries the highest signaled (or last submitted if lastSubmitted)
@@ -320,6 +358,11 @@ func (n *DRMNode) TimelineQuery(handles []SyncobjHandle, lastSubmitted bool) ([]
 		return nil, nil
 	}
 	points := make([]uint64, len(handles))
+	var pin runtime.Pinner
+	pin.Pin(&handles[0])
+	pin.Pin(&points[0])
+	defer pin.Unpin()
+
 	var flags uint32
 	if lastSubmitted {
 		flags = syncobjQueryLastSubmitted
@@ -330,10 +373,7 @@ func (n *DRMNode) TimelineQuery(handles []SyncobjHandle, lastSubmitted bool) ([]
 		countHandles: uint32(len(handles)),
 		flags:        flags,
 	}
-	err := doIoctl(n.fd, ioctlSyncobjQuery, unsafe.Pointer(&arg))
-	runtime.KeepAlive(handles)
-	runtime.KeepAlive(points)
-	if err != nil {
+	if err := n.ioctl(ioctlSyncobjQuery, unsafe.Pointer(&arg)); err != nil {
 		return nil, fmt.Errorf("wlx/dmabuf: DRM_IOCTL_SYNCOBJ_QUERY: %w", err)
 	}
 	return points, nil
@@ -353,7 +393,7 @@ func (n *DRMNode) RegisterEventFD(h SyncobjHandle, point uint64, eventFD int, wa
 		point:  point,
 		fd:     int32(eventFD),
 	}
-	if err := doIoctl(n.fd, ioctlSyncobjEventFD, unsafe.Pointer(&arg)); err != nil {
+	if err := n.ioctl(ioctlSyncobjEventFD, unsafe.Pointer(&arg)); err != nil {
 		return fmt.Errorf("wlx/dmabuf: DRM_IOCTL_SYNCOBJ_EVENTFD: %w", err)
 	}
 	return nil
@@ -535,6 +575,17 @@ func ImportDMABufSyncFile(dmabufFD int, syncFileFD int, flags uint32) error {
 func SyncDMABufCPU(dmabufFD int, flags uint32) error {
 	arg := dmaBufSync{flags: uint64(flags)}
 	return doIoctl(dmabufFD, ioctlDMABufSync, unsafe.Pointer(&arg))
+}
+
+// MergeSyncFiles merges two Linux sync_file FDs into a new sync_file FD that
+// signals once both input fences have signaled (SYNC_IOC_MERGE).
+func MergeSyncFiles(fd1, fd2 int) (int, error) {
+	arg := syncMergeData{fd2: int32(fd2), fence: -1}
+	copy(arg.name[:], "wlx-merge")
+	if err := doIoctl(fd1, ioctlSyncMerge, unsafe.Pointer(&arg)); err != nil {
+		return -1, fmt.Errorf("wlx/dmabuf: SYNC_IOC_MERGE: %w", err)
+	}
+	return int(arg.fence), nil
 }
 
 // IsTimeout reports whether err is ETIME/ETIMEDOUT from TimelineWait.

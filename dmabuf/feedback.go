@@ -36,6 +36,29 @@ type Feedback struct {
 	Tranches   []Tranche
 }
 
+// PreferredDevice returns MainDevice when set (zwp_linux_dmabuf_v1 v4-v5), or
+// falls back to the first non-zero sampling tranche device (v6, where
+// main_device may be omitted), and finally any non-zero tranche target device.
+func (f *Feedback) PreferredDevice() DevID {
+	if f == nil {
+		return 0
+	}
+	if f.MainDevice != 0 {
+		return f.MainDevice
+	}
+	for _, tr := range f.Tranches {
+		if tr.TargetDevice != 0 && tr.Flags&wp.LinuxDmabufFeedbackV1TrancheFlagsSampling != 0 {
+			return tr.TargetDevice
+		}
+	}
+	for _, tr := range f.Tranches {
+		if tr.TargetDevice != 0 {
+			return tr.TargetDevice
+		}
+	}
+	return 0
+}
+
 // ModifiersFor returns deduplicated, priority-ordered DRM format modifiers
 // supported for format across all tranches. When targetDev != 0, tranches
 // matching targetDev (or unspecified 0) are placed ahead of other devices.
