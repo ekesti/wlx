@@ -4,17 +4,22 @@ package wlx_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"os"
 	"reflect"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/ekesti/wlx"
 	"github.com/ekesti/wlx/proto/core"
 	"github.com/ekesti/wlx/proto/wp"
 	"github.com/ekesti/wlx/proto/xdg"
-	_ "github.com/ekesti/wlx/sys"
-	_ "github.com/ekesti/wlx/wire"
+	"github.com/ekesti/wlx/sys"
+	"github.com/ekesti/wlx/wire"
 	"golang.org/x/sys/unix"
 )
 
@@ -353,5 +358,274 @@ func TestDestroyedObjectSafetyBothBackends(t *testing.T) {
 		_ = conn2.Close()
 
 		_ = conn.Close()
+	}
+}
+
+func makePairConn(t *testing.T, backend wlx.Backend) (wlx.Transport, int) {
+	t.Helper()
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0) // intentionally without CLOEXEC to verify ConnectFD sets it
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	var conn wlx.Transport
+	if backend == wlx.BackendWire {
+		conn, err = wire.ConnectFD(fds[0])
+	} else {
+		conn, err = sys.ConnectFD(fds[0])
+	}
+	if err != nil {
+		_ = unix.Close(fds[1])
+		t.Fatalf("ConnectFD(%v): %v", backend, err)
+	}
+	return conn, fds[1]
+}
+
+// TestCloseInsideCallbackAndSafetyBothBackends verifies:
+//  1. Calling Close() inside an event callback never frees libwayland display mid-dispatch (sys)
+//     and stops further callbacks in the same batch on both backends.
+//  2. Requests newer than the bound interface version are rejected locally with ErrUnsupported.
+//  3. Messages > 4096 bytes are rejected locally on both backends.
+//  4. ConnectFD sets FD_CLOEXEC and WAYLAND_SOCKET is unset in Go env on both backends.
+func TestCloseInsideCallbackAndSafetyBothBackends(t *testing.T) {
+	for _, b := range []wlx.Backend{wlx.BackendWire, wlx.BackendSys} {
+		// 1. Close inside callback + FD_CLOEXEC verification.
+		conn, srvFD := makePairConn(t, b)
+		flags, err := unix.FcntlInt(uintptr(conn.DisplayFD()), unix.F_GETFD, 0)
+		if err != nil || flags&unix.FD_CLOEXEC == 0 {
+			_ = conn.Close()
+			_ = unix.Close(srvFD)
+			t.Fatalf("[%s] ConnectFD did not set FD_CLOEXEC (flags=%#x err=%v)", conn.BackendName(), flags, err)
+		}
+
+		disp := core.DisplayFromObject(conn.Display())
+		cb1, err := disp.Sync()
+		if err != nil {
+			_ = conn.Close()
+			_ = unix.Close(srvFD)
+			t.Fatalf("[%s] Sync 1: %v", conn.BackendName(), err)
+		}
+		cb2, err := disp.Sync()
+		if err != nil {
+			_ = conn.Close()
+			_ = unix.Close(srvFD)
+			t.Fatalf("[%s] Sync 2: %v", conn.BackendName(), err)
+		}
+		if err := conn.Flush(); err != nil {
+			_ = conn.Close()
+			_ = unix.Close(srvFD)
+			t.Fatalf("[%s] Flush: %v", conn.BackendName(), err)
+		}
+
+		cb2Fired := false
+		cb1.SetListener(core.CallbackListener{
+			Done: func(uint32) { _ = conn.Close() },
+		})
+		cb2.SetListener(core.CallbackListener{
+			Done: func(uint32) { cb2Fired = true },
+		})
+
+		var batch []byte
+		for _, id := range []uint32{cb1.ID(), cb2.ID()} {
+			batch = binary.LittleEndian.AppendUint32(batch, id)
+			batch = binary.LittleEndian.AppendUint32(batch, (12<<16)|0)
+			batch = binary.LittleEndian.AppendUint32(batch, 1)
+		}
+		if _, err := unix.Write(srvFD, batch); err != nil {
+			_ = conn.Close()
+			_ = unix.Close(srvFD)
+			t.Fatalf("[%s] write: %v", conn.BackendName(), err)
+		}
+		ready, err := conn.PrepareRead()
+		if err != nil {
+			_ = conn.Close()
+			_ = unix.Close(srvFD)
+			t.Fatalf("[%s] PrepareRead: %v", conn.BackendName(), err)
+		}
+		if ready {
+			if err := conn.ReadEvents(); err != nil {
+				_ = conn.Close()
+				_ = unix.Close(srvFD)
+				t.Fatalf("[%s] ReadEvents: %v", conn.BackendName(), err)
+			}
+		}
+		if err := conn.DispatchPending(); !errors.Is(err, wlx.ErrDisconnected) {
+			_ = unix.Close(srvFD)
+			t.Fatalf("[%s] DispatchPending after Close in callback = %v, want ErrDisconnected", conn.BackendName(), err)
+		}
+		if cb2Fired {
+			_ = unix.Close(srvFD)
+			t.Fatalf("[%s] second callback fired after Close()", conn.BackendName())
+		}
+		_ = unix.Close(srvFD)
+
+		// 2. Version since check, child-version inheritance (frame on v6 surface), & >4096B size check.
+		conn2, srvFD2 := makePairConn(t, b)
+		disp2 := core.DisplayFromObject(conn2.Display())
+		reg2, _ := disp2.GetRegistry()
+		compObj, err := reg2.Bind(1, &core.CompositorInterface, 4)
+		if err != nil {
+			_ = conn2.Close()
+			_ = unix.Close(srvFD2)
+			t.Fatalf("[%s] Bind compositor v4: %v", conn2.BackendName(), err)
+		}
+		surf, err := core.CompositorFromObject(compObj).CreateSurface()
+		if err != nil {
+			_ = conn2.Close()
+			_ = unix.Close(srvFD2)
+			t.Fatalf("[%s] CreateSurface: %v", conn2.BackendName(), err)
+		}
+		// Typed child constructor inheriting parent v4 on a v1 child (wl_callback) MUST succeed!
+		if cb, err := surf.Frame(); err != nil {
+			_ = conn2.Close()
+			_ = unix.Close(srvFD2)
+			t.Fatalf("[%s] Surface.Frame on v4 surface failed: %v", conn2.BackendName(), err)
+		} else {
+			cb.DestroyProxy()
+		}
+		// wl_surface.offset requires v5.
+		if err := surf.Offset(1, 2); !errors.Is(err, wlx.ErrUnsupported) {
+			_ = conn2.Close()
+			_ = unix.Close(srvFD2)
+			t.Fatalf("[%s] Surface.Offset on v4 = %v, want ErrUnsupported", conn2.BackendName(), err)
+		}
+		// >4096B title must be rejected locally on both backends.
+		wmObj, _ := reg2.Bind(2, &xdg.WmBaseInterface, 1)
+		xs, _ := xdg.WmBaseFromObject(wmObj).GetXdgSurface(surf)
+		top, _ := xs.GetToplevel()
+		if err := top.SetTitle(strings.Repeat("x", 4100)); err == nil {
+			_ = conn2.Close()
+			_ = unix.Close(srvFD2)
+			t.Fatalf("[%s] SetTitle(4100B) expected error, got nil", conn2.BackendName())
+		}
+		_ = conn2.Close()
+		_ = unix.Close(srvFD2)
+
+		// 3. WAYLAND_SOCKET must be unset in Go env after Connect.
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("Socketpair: %v", err)
+		}
+		t.Setenv("WAYLAND_SOCKET", strconv.Itoa(fds[0]))
+		c3, err := wlx.Connect(wlx.Options{Backend: b})
+		if err != nil {
+			_ = unix.Close(fds[0])
+			_ = unix.Close(fds[1])
+			t.Fatalf("Connect(WAYLAND_SOCKET, %v): %v", b, err)
+		}
+		if got := os.Getenv("WAYLAND_SOCKET"); got != "" {
+			_ = c3.Close()
+			_ = unix.Close(fds[1])
+			t.Fatalf("[%s] WAYLAND_SOCKET still set (%q) after Connect", c3.BackendName(), got)
+		}
+		_ = c3.Close()
+		_ = unix.Close(fds[1])
+	}
+}
+
+// TestSysFlushAfterPrepareReadAndPostDisconnectMarshal tests sys-specific fixes:
+// - Flush under an active PrepareRead returns EAGAIN on backpressure instead of deadlocking.
+// - Marshal after peer disconnect surfaces an error instead of returning nil.
+// - Concurrent Marshal and DestroyProxy never crash or race.
+func TestSysHardeningFixes(t *testing.T) {
+	// 1. Flush under active PrepareRead must not deadlock when send buffer is full.
+	conn, srvFD := makePairConn(t, wlx.BackendSys)
+	_ = unix.SetsockoptInt(conn.DisplayFD(), unix.SOL_SOCKET, unix.SO_SNDBUF, 4096)
+	_ = unix.SetsockoptInt(srvFD, unix.SOL_SOCKET, unix.SO_RCVBUF, 4096)
+
+	disp := core.DisplayFromObject(conn.Display())
+	reg, _ := disp.GetRegistry()
+	compObj, _ := reg.Bind(1, &core.CompositorInterface, 4)
+	surf, _ := core.CompositorFromObject(compObj).CreateSurface()
+
+	// Make socket readable so a nested PrepareRead+ReadEvents inside Flush would have stalled.
+	var ev []byte
+	ev = binary.LittleEndian.AppendUint32(ev, reg.ID())
+	ev = binary.LittleEndian.AppendUint32(ev, (12<<16)|1) // global_remove
+	ev = binary.LittleEndian.AppendUint32(ev, 99)
+	_, _ = unix.Write(srvFD, ev)
+
+	ready, err := conn.PrepareRead()
+	if err != nil || !ready {
+		_ = conn.Close()
+		_ = unix.Close(srvFD)
+		t.Fatalf("PrepareRead: ready=%v err=%v", ready, err)
+	}
+	// Fill send buffer until Flush hits EAGAIN.
+	flushDone := make(chan error, 1)
+	go func() {
+		for i := 0; i < 4000; i++ {
+			_ = surf.DamageBuffer(0, 0, 100, 100)
+			if ferr := conn.Flush(); ferr != nil {
+				flushDone <- ferr
+				return
+			}
+		}
+		flushDone <- nil
+	}()
+	select {
+	case ferr := <-flushDone:
+		if !errors.Is(ferr, unix.EAGAIN) {
+			t.Fatalf("sys Flush under PrepareRead = %v, want EAGAIN", ferr)
+		}
+	case <-time.After(2 * time.Second):
+		_ = unix.Close(srvFD)
+		t.Fatalf("sys Flush deadlocked while PrepareRead was active")
+	}
+	conn.CancelRead()
+	_ = conn.Close()
+	_ = unix.Close(srvFD)
+
+	// 2. Post-disconnect Marshal must return an error once libwayland records display error, not nil.
+	conn2, srvFD2 := makePairConn(t, wlx.BackendSys)
+	disp2 := core.DisplayFromObject(conn2.Display())
+	reg2, _ := disp2.GetRegistry()
+	compObj2, _ := reg2.Bind(1, &core.CompositorInterface, 4)
+	surf2, _ := core.CompositorFromObject(compObj2).CreateSurface()
+	_ = unix.Close(srvFD2)
+	if ready, _ := conn2.PrepareRead(); ready {
+		_ = conn2.ReadEvents() // observes peer EOF and sets libwayland display->last_error
+	}
+	if err := surf2.Commit(); err == nil {
+		_ = conn2.Close()
+		t.Fatalf("sys Marshal(Commit) after disconnect returned nil, want error")
+	}
+	_ = conn2.Close()
+
+	// 3. Concurrent Marshal and DestroyProxy must be race-free and crash-free.
+	conn3, srvFD3 := makePairConn(t, wlx.BackendSys)
+	defer func() {
+		_ = conn3.Close()
+		_ = unix.Close(srvFD3)
+	}()
+	go func() {
+		buf := make([]byte, 8192)
+		for {
+			if n, err := unix.Read(srvFD3, buf); n <= 0 || err != nil {
+				return
+			}
+		}
+	}()
+	disp3 := core.DisplayFromObject(conn3.Display())
+	reg3, _ := disp3.GetRegistry()
+	compObj3, _ := reg3.Bind(1, &core.CompositorInterface, 4)
+	comp3 := core.CompositorFromObject(compObj3)
+	for iter := 0; iter < 50; iter++ {
+		s, err := comp3.CreateSurface()
+		if err != nil {
+			t.Fatalf("CreateSurface: %v", err)
+		}
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_ = s.DamageBuffer(0, 0, 10, 10)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			_ = s.Destroy()
+		}()
+		wg.Wait()
 	}
 }

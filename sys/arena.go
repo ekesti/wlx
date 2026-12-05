@@ -83,44 +83,67 @@ func (a *cArena) ptrArray(ptrs []uintptr) uintptr {
 	return p
 }
 
+type cIfaceInfo struct {
+	ptr         uintptr
+	version     uint32
+	methodCount int32
+}
+
 var (
-	ifaceMu    sync.Mutex
+	ifaceMu    sync.RWMutex
 	ifaceArena cArena
-	ifaceCache = make(map[*wlx.InterfaceDesc]uintptr)
+	ifaceCache = make(map[*wlx.InterfaceDesc]cIfaceInfo)
 )
 
-// cInterfacePtr returns the C `const struct wl_interface*` for desc.
-// Core interfaces (desc.IsCore) are resolved via dlsym from libwayland-client.so
-// so WSI drivers and libwayland see canonical symbol addresses; extension
-// interfaces are materialized automatically into cArena on first use.
-func cInterfacePtr(desc *wlx.InterfaceDesc) uintptr {
+// cInterfaceInfo returns the C `const struct wl_interface*` and its loaded
+// version/methodCount for desc. Core interfaces (desc.IsCore) are resolved via
+// dlsym from libwayland-client.so so WSI drivers and libwayland see canonical
+// symbol addresses; extension interfaces are materialized into cArena on first use.
+func cInterfaceInfo(desc *wlx.InterfaceDesc) cIfaceInfo {
 	if desc == nil {
-		return 0
+		return cIfaceInfo{}
+	}
+	ifaceMu.RLock()
+	info, ok := ifaceCache[desc]
+	ifaceMu.RUnlock()
+	if ok {
+		return info
 	}
 	ifaceMu.Lock()
 	defer ifaceMu.Unlock()
-	return cInterfacePtrLocked(desc)
+	return cInterfaceInfoLocked(desc)
 }
 
-func cInterfacePtrLocked(desc *wlx.InterfaceDesc) uintptr {
+func cInterfaceInfoLocked(desc *wlx.InterfaceDesc) cIfaceInfo {
 	if desc == nil {
-		return 0
+		return cIfaceInfo{}
 	}
-	if p, ok := ifaceCache[desc]; ok {
-		return p
+	if info, ok := ifaceCache[desc]; ok {
+		return info
 	}
 
 	if desc.IsCore {
 		if addr, err := purego.Dlsym(libHandle, desc.Name+"_interface"); err == nil && addr != 0 {
-			ifaceCache[desc] = addr
-			return addr
+			ci := (*cWLInterface)(cptr(addr))
+			info := cIfaceInfo{
+				ptr:         addr,
+				version:     uint32(ci.version),
+				methodCount: ci.methodCount,
+			}
+			ifaceCache[desc] = info
+			return info
 		}
 	}
 
 	// Pre-allocate and cache the wl_interface struct BEFORE materializing message
 	// type arrays so cyclic/self-referential interfaces terminate cleanly.
 	p := ifaceArena.alloc(int(unsafe.Sizeof(cWLInterface{})), 8)
-	ifaceCache[desc] = p
+	info := cIfaceInfo{
+		ptr:         p,
+		version:     desc.Version,
+		methodCount: int32(len(desc.Requests)),
+	}
+	ifaceCache[desc] = info
 
 	ci := (*cWLInterface)(cptr(p))
 	ci.name = ifaceArena.cstr(desc.Name)
@@ -129,7 +152,7 @@ func cInterfacePtrLocked(desc *wlx.InterfaceDesc) uintptr {
 	ci.methods = materializeMessagesLocked(desc.Requests)
 	ci.eventCount = int32(len(desc.Events))
 	ci.events = materializeMessagesLocked(desc.Events)
-	return p
+	return info
 }
 
 func materializeMessagesLocked(msgs []wlx.MsgDesc) uintptr {
@@ -145,7 +168,7 @@ func materializeMessagesLocked(msgs []wlx.MsgDesc) uintptr {
 		if len(m.Types) > 0 {
 			ptrs := make([]uintptr, len(m.Types))
 			for j, td := range m.Types {
-				ptrs[j] = cInterfacePtrLocked(td)
+				ptrs[j] = cInterfaceInfoLocked(td).ptr
 			}
 			typesPtr = ifaceArena.ptrArray(ptrs)
 		}
