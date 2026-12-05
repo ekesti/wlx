@@ -105,6 +105,22 @@ type MsgDesc struct {
 	IsDestructor bool
 }
 
+// SigSince returns the minimum interface version encoded as an optional leading
+// decimal prefix in sig, or 1 if no version prefix is present.
+func SigSince(sig string) uint32 {
+	if len(sig) == 0 || sig[0] < '0' || sig[0] > '9' {
+		return 1
+	}
+	var v uint32
+	for i := 0; i < len(sig) && sig[i] >= '0' && sig[i] <= '9'; i++ {
+		v = v*10 + uint32(sig[i]-'0')
+	}
+	if v == 0 {
+		return 1
+	}
+	return v
+}
+
 // SkipSigSince strips the optional leading decimal version prefix from a
 // Wayland message signature.
 func SkipSigSince(sig string) string {

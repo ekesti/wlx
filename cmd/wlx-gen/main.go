@@ -409,6 +409,9 @@ func writeRequestMethod(buf *bytes.Buffer, goName string, opcode int, req xmlMes
 		case "new_id":
 			hasNewID = true
 			if a.Interface != "" {
+				if _, ok := refs[a.Interface]; !ok {
+					return fmt.Errorf("unresolved new_id interface %q (pass -dep for its protocol)", a.Interface)
+				}
 				newIDType = goType
 				newIDDesc = resolveDescExpr(a.Interface, refs)
 				argExprs = append(argExprs, "wlx.NewIDArg()")
@@ -476,6 +479,11 @@ func writeEventListener(buf *bytes.Buffer, goName string, events []xmlMessage, r
 		fieldName := toPascal(ev.Name)
 		var params []string
 		for _, a := range ev.Args {
+			if a.Type == "new_id" && a.Interface != "" {
+				if _, ok := refs[a.Interface]; !ok {
+					return fmt.Errorf("event %s: unresolved new_id interface %q (pass -dep for its protocol)", ev.Name, a.Interface)
+				}
+			}
 			goType, err := goArgType(a, refs)
 			if err != nil {
 				return err

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -33,9 +34,29 @@ type Options struct {
 type Opener func(opts Options) (Transport, error)
 
 var (
-	openersMu sync.RWMutex
-	openers   = map[Backend]Opener{}
+	openersMu       sync.RWMutex
+	openers         = map[Backend]Opener{}
+	waylandSocketMu sync.Mutex
 )
+
+// TakeWaylandSocket atomically consumes and unsets the WAYLAND_SOCKET
+// environment variable per the Wayland client spec, returning the inherited
+// file descriptor if set. Intended for Transport implementations.
+func TakeWaylandSocket() (int, bool, error) {
+	waylandSocketMu.Lock()
+	defer waylandSocketMu.Unlock()
+
+	raw := os.Getenv("WAYLAND_SOCKET")
+	if raw == "" {
+		return -1, false, nil
+	}
+	fd, err := strconv.Atoi(raw)
+	if err != nil || fd < 0 {
+		return -1, true, fmt.Errorf("wlx: invalid WAYLAND_SOCKET %q", raw)
+	}
+	_ = os.Unsetenv("WAYLAND_SOCKET")
+	return fd, true, nil
+}
 
 // RegisterBackend registers a Transport opener for wire or sys.
 func RegisterBackend(b Backend, fn Opener) {
