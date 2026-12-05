@@ -436,7 +436,7 @@ func TestWireMalformedHeaderNotBlockedByPrepareRead(t *testing.T) {
 	// Send an 8-byte header declaring invalid message size 4 (< headerSize).
 	var bad [8]byte
 	binary.LittleEndian.PutUint32(bad[0:4], 1)
-	binary.LittleEndian.PutUint32(bad[4:8], (4<<16)|0)
+	binary.LittleEndian.PutUint32(bad[4:8], 4<<16)
 	sendRaw(t, serverFD, bad[:])
 
 	if err := conn.ReadEvents(); err != nil {

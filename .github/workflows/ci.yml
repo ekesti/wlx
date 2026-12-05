@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    name: Go
+    uses: so1ve/workflows/.github/workflows/go-ci.yml@v2
+    with:
+      cache: false
+      cgo-enabled: "0"
+      gofumpt-version: v0.12.0
+      setup: .github/actions/setup-wayland
+      runs-on-matrix: '"ubuntu-latest","ubuntu-24.04-arm"'
+      test-command: go test -v -timeout 45s -count=1 ./...
+
+  race-and-cross:
+    name: Race & Cross-Compile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: so1ve/workflows/setup-go@v2
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: ./.github/actions/setup-wayland
+
+      - name: Run race detector tests
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -timeout 90s -count=1 ./...
+
+      - name: Cross-compile targets
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          for target in linux/amd64 linux/arm64; do
+            GOOS=${target%/*} GOARCH=${target#*/} go build ./...
+          done
+          for target in darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            GOOS=${target%/*} GOARCH=${target#*/} go build . ./cmd/wlx-gen
+          done

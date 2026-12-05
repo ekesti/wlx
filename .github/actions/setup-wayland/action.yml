@@ -1,0 +1,13 @@
+name: Setup Wayland runtime
+
+runs:
+  using: composite
+  steps:
+    - name: Install libwayland-client
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        if ! ldconfig -p | grep -q libwayland-client.so.0; then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwayland-client0
+        fi

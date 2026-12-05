@@ -1,0 +1,17 @@
+name: autofix.ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  autofix:
+    uses: so1ve/workflows/.github/workflows/autofix-ci.yml@v2
+    with:
+      go: true
+      gofumpt-version: v0.12.0

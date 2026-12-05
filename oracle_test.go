@@ -325,7 +325,7 @@ func TestDestroyedObjectSafetyBothBackends(t *testing.T) {
 			_ = conn.Close()
 			t.Fatalf("[%s] CreateSurface 2: %v", conn.BackendName(), err)
 		}
-		if err := surf2.Attach(core.Buffer{Object: surf.Object}, 0, 0); !errors.Is(err, wlx.ErrDestroyed) {
+		if err := surf2.Attach(core.Buffer(surf), 0, 0); !errors.Is(err, wlx.ErrDestroyed) {
 			_ = conn.Close()
 			t.Fatalf("[%s] Attach(destroyed) = %v, want ErrDestroyed", conn.BackendName(), err)
 		}
@@ -427,7 +427,7 @@ func TestCloseInsideCallbackAndSafetyBothBackends(t *testing.T) {
 		var batch []byte
 		for _, id := range []uint32{cb1.ID(), cb2.ID()} {
 			batch = binary.LittleEndian.AppendUint32(batch, id)
-			batch = binary.LittleEndian.AppendUint32(batch, (12<<16)|0)
+			batch = binary.LittleEndian.AppendUint32(batch, 12<<16)
 			batch = binary.LittleEndian.AppendUint32(batch, 1)
 		}
 		if _, err := unix.Write(srvFD, batch); err != nil {

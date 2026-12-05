@@ -36,7 +36,7 @@ func runDemo(maxFrames int) (runStats, error) {
 	if err != nil {
 		return runStats{}, err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	disp := core.DisplayFromObject(conn.Display())
 	reg, err := disp.GetRegistry()
@@ -84,8 +84,8 @@ func runDemo(maxFrames int) (runStats, error) {
 	comp := core.CompositorFromObject(compObj)
 	wm := xdg.WmBaseFromObject(wmObj)
 	dm := wp.LinuxDmabufV1FromObject(dmObj)
-	defer dm.Destroy()
-	defer wm.Destroy()
+	defer func() { _ = dm.Destroy() }()
+	defer func() { _ = wm.Destroy() }()
 
 	wm.SetListener(xdg.WmBaseListener{
 		Ping: func(serial uint32) { _ = wm.Pong(serial) },
@@ -96,7 +96,7 @@ func runDemo(maxFrames int) (runStats, error) {
 		smObj, serr := reg.Bind(syncName, &wp.LinuxDrmSyncobjManagerV1Interface, 1)
 		if serr == nil {
 			syncMgr = wp.LinuxDrmSyncobjManagerV1FromObject(smObj)
-			defer syncMgr.Destroy()
+			defer func() { _ = syncMgr.Destroy() }()
 		}
 	}
 
@@ -104,7 +104,7 @@ func runDemo(maxFrames int) (runStats, error) {
 	if err != nil {
 		return runStats{}, err
 	}
-	defer fbWatch.Close()
+	defer func() { _ = fbWatch.Close() }()
 
 	if err := conn.Roundtrip(); err != nil {
 		return runStats{}, err
@@ -119,7 +119,7 @@ func runDemo(maxFrames int) (runStats, error) {
 	if err != nil {
 		return runStats{}, err
 	}
-	defer drmNode.Close()
+	defer func() { _ = drmNode.Close() }()
 
 	// Verify wlx/wire itself did NOT load libwayland-client.so before the first
 	// Vulkan ICD load in this process (Mesa ICDs stay mapped across -count=N runs).
@@ -143,19 +143,19 @@ func runDemo(maxFrames int) (runStats, error) {
 	if err != nil {
 		return runStats{}, err
 	}
-	defer surf.Destroy()
+	defer func() { _ = surf.Destroy() }()
 
 	xdgSurf, err := wm.GetXdgSurface(surf)
 	if err != nil {
 		return runStats{}, err
 	}
-	defer xdgSurf.Destroy()
+	defer func() { _ = xdgSurf.Destroy() }()
 
 	top, err := xdgSurf.GetToplevel()
 	if err != nil {
 		return runStats{}, err
 	}
-	defer top.Destroy()
+	defer func() { _ = top.Destroy() }()
 
 	_ = top.SetTitle("wlx — pure-Go wire + headless Vulkan DMA-BUF")
 	_ = top.SetAppId("dev.ekesti.wlx.vulkan-dmabuf")

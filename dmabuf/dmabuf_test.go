@@ -301,7 +301,7 @@ func TestDMABufValidationAndShortFormatTableNoSIGBUS(t *testing.T) {
 	msg = binary.LittleEndian.AppendUint32(msg, 4096)
 	// done (opcode 0): 0 args
 	msg = binary.LittleEndian.AppendUint32(msg, 4)
-	msg = binary.LittleEndian.AppendUint32(msg, (8<<16)|0)
+	msg = binary.LittleEndian.AppendUint32(msg, 8<<16)
 
 	oob := unix.UnixRights(shortFD)
 	if _, err := unix.SendmsgN(serverFD, msg, oob, nil, unix.MSG_NOSIGNAL); err != nil {
