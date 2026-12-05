@@ -379,7 +379,7 @@ func (m *Manager) updateDevices(caps uint32) {
 func (m *Manager) flushAxis() {
 	f := m.axis
 	m.axis = AxisFrame{}
-	if !f.HasAxis && !f.AnyStop() && f.Value120X == 0 && f.Value120Y == 0 && f.DiscreteX == 0 && f.DiscreteY == 0 {
+	if !f.HasAxis && !f.AnyStop() {
 		return
 	}
 	if m.handler.PointerAxis != nil {

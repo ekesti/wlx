@@ -21,14 +21,25 @@ import (
 
 const defaultReadTimeout = 2 * time.Second
 
+type rawOffer interface {
+	ID() uint32
+	Receive(mime string, fd int) error
+	Destroy() error
+}
+
+type selectionSource interface {
+	ID() uint32
+	Offer(mime string) error
+	Destroy() error
+}
+
 // Offer represents a clipboard or drag-and-drop data offer from any of
 // wl_data_offer, ext_data_control_offer_v1, or zwlr_data_control_offer_v1.
 type Offer struct {
 	conn          wlx.Transport
 	id            uint32
-	wl            core.DataOffer
-	ext           wp.DataControlOfferV1
-	wlr           wlr.DataControlOfferV1
+	raw           rawOffer
+	wl            core.DataOffer // non-zero only for core wl_data_offer (DnD actions)
 	mimes         []string
 	sourceActions uint32
 	action        uint32
@@ -75,28 +86,17 @@ func (o *Offer) Action() uint32 {
 // flushes the request, closes the write end, and returns the read end for
 // synchronous or off-thread reading without blocking the dispatch goroutine.
 func (o *Offer) StartReceive(mime string) (*os.File, error) {
-	if o == nil || o.id == 0 {
+	if o == nil || o.raw == nil || o.id == 0 {
 		return nil, wlx.ErrUnsupported
 	}
 	r, w, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	var rerr error
-	switch {
-	case !o.ext.IsZero():
-		rerr = o.ext.Receive(mime, int(w.Fd()))
-	case !o.wlr.IsZero():
-		rerr = o.wlr.Receive(mime, int(w.Fd()))
-	case !o.wl.IsZero():
-		rerr = o.wl.Receive(mime, int(w.Fd()))
-	default:
-		rerr = wlx.ErrUnsupported
-	}
-	if rerr != nil {
+	if err := o.raw.Receive(mime, int(w.Fd())); err != nil {
 		_ = w.Close()
 		_ = r.Close()
-		return nil, rerr
+		return nil, err
 	}
 	if o.conn != nil {
 		_ = o.conn.TryFlush()
@@ -168,18 +168,11 @@ func (o *Offer) Destroy() {
 	if o == nil {
 		return
 	}
-	if !o.ext.IsZero() {
-		_ = o.ext.Destroy()
-		o.ext = wp.DataControlOfferV1{}
+	if o.raw != nil {
+		_ = o.raw.Destroy()
+		o.raw = nil
 	}
-	if !o.wlr.IsZero() {
-		_ = o.wlr.Destroy()
-		o.wlr = wlr.DataControlOfferV1{}
-	}
-	if !o.wl.IsZero() {
-		_ = o.wl.Destroy()
-		o.wl = core.DataOffer{}
-	}
+	o.wl = core.DataOffer{}
 	o.id = 0
 }
 
@@ -237,10 +230,7 @@ type Device struct {
 	offers        map[uint32]*Offer
 	selection     *Offer
 	dndOffer      *Offer
-	ownedWL       core.DataSource
-	ownedExt      wp.DataControlSourceV1
-	ownedWlr      wlr.DataControlSourceV1
-	ownedData     map[string][]byte
+	ownedSrc      selectionSource
 	ownedOnCancel func()
 }
 
@@ -265,36 +255,30 @@ func (d *Device) HandleGlobal(reg core.Registry, name uint32, iface string, ver 
 		if !d.dataDeviceMgr.IsZero() {
 			return true
 		}
-		obj, err := reg.Bind(name, &core.DataDeviceManagerInterface, wlx.ClampVersion(d.conn, &core.DataDeviceManagerInterface, ver, 3))
-		if err != nil {
-			return true
+		if obj, err := reg.Bind(name, &core.DataDeviceManagerInterface, wlx.ClampVersion(d.conn, &core.DataDeviceManagerInterface, ver, 3)); err == nil {
+			d.dataDeviceMgr = core.DataDeviceManagerFromObject(obj)
+			d.initDataDevice()
 		}
-		d.dataDeviceMgr = core.DataDeviceManagerFromObject(obj)
-		d.initDataDevice()
 		return true
 
 	case wp.DataControlManagerV1Interface.Name:
 		if !d.extMgr.IsZero() {
 			return true
 		}
-		obj, err := reg.Bind(name, &wp.DataControlManagerV1Interface, 1)
-		if err != nil {
-			return true
+		if obj, err := reg.Bind(name, &wp.DataControlManagerV1Interface, 1); err == nil {
+			d.extMgr = wp.DataControlManagerV1FromObject(obj)
+			d.initDataControl()
 		}
-		d.extMgr = wp.DataControlManagerV1FromObject(obj)
-		d.initDataControl()
 		return true
 
 	case wlr.DataControlManagerV1Interface.Name:
 		if !d.extMgr.IsZero() || !d.wlrMgr.IsZero() {
 			return true
 		}
-		obj, err := reg.Bind(name, &wlr.DataControlManagerV1Interface, wlx.ClampVersion(d.conn, &wlr.DataControlManagerV1Interface, ver, 2))
-		if err != nil {
-			return true
+		if obj, err := reg.Bind(name, &wlr.DataControlManagerV1Interface, wlx.ClampVersion(d.conn, &wlr.DataControlManagerV1Interface, ver, 2)); err == nil {
+			d.wlrMgr = wlr.DataControlManagerV1FromObject(obj)
+			d.initDataControl()
 		}
-		d.wlrMgr = wlr.DataControlManagerV1FromObject(obj)
-		d.initDataControl()
 		return true
 
 	default:
@@ -330,7 +314,16 @@ func (d *Device) Selection() *Offer {
 
 // OwnsSelection reports whether this Device currently owns an active clipboard source.
 func (d *Device) OwnsSelection() bool {
-	return d != nil && (!d.ownedExt.IsZero() || !d.ownedWlr.IsZero() || !d.ownedWL.IsZero())
+	return d != nil && d.ownedSrc != nil
+}
+
+func offerAllMIMEs(src selectionSource, mimes map[string][]byte) error {
+	for m := range mimes {
+		if err := src.Offer(m); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetSelection takes clipboard ownership, advertising and asynchronously serving mimes.
@@ -340,102 +333,80 @@ func (d *Device) SetSelection(mimes map[string][]byte, serial uint32, onCancelle
 	if d == nil || d.closed {
 		return wlx.ErrDestroyed
 	}
-	useExt := !d.extMgr.IsZero() && !d.extDev.IsZero()
-	useWlr := !useExt && !d.wlrMgr.IsZero() && !d.wlrDev.IsZero()
-	if !useExt && !useWlr && (d.dataDeviceMgr.IsZero() || d.dataDevice.IsZero()) {
-		return wlx.ErrUnsupported
+	var newSrc selectionSource
+	onSend := func(mime string, fd int) { serveFD(mimes[mime], fd) }
+	onSourceCancel := func(src selectionSource) {
+		if d.ownedSrc != nil && d.ownedSrc.ID() == src.ID() {
+			d.releaseOwned()
+		}
 	}
 
-	var prevCancel func()
 	switch {
-	case useExt:
+	case !d.extMgr.IsZero() && !d.extDev.IsZero():
 		src, err := d.extMgr.CreateDataSource()
 		if err != nil {
 			return err
 		}
-		for m := range mimes {
-			if err := src.Offer(m); err != nil {
-				_ = src.Destroy()
-				return err
-			}
+		if err := offerAllMIMEs(src, mimes); err != nil {
+			_ = src.Destroy()
+			return err
 		}
 		src.SetListener(wp.DataControlSourceV1Listener{
-			Send: func(mime string, fd int) {
-				serveFD(mimes[mime], fd)
-			},
-			Cancelled: func() {
-				if d.ownedExt.ID() == src.ID() {
-					d.releaseOwned()
-				}
-			},
+			Send:      onSend,
+			Cancelled: func() { onSourceCancel(src) },
 		})
 		if err := d.extDev.SetSelection(src); err != nil {
 			_ = src.Destroy()
 			return err
 		}
-		prevCancel = d.clearOwnedProxies()
-		d.ownedExt = src
+		newSrc = src
 
-	case useWlr:
+	case !d.wlrMgr.IsZero() && !d.wlrDev.IsZero():
 		src, err := d.wlrMgr.CreateDataSource()
 		if err != nil {
 			return err
 		}
-		for m := range mimes {
-			if err := src.Offer(m); err != nil {
-				_ = src.Destroy()
-				return err
-			}
+		if err := offerAllMIMEs(src, mimes); err != nil {
+			_ = src.Destroy()
+			return err
 		}
 		src.SetListener(wlr.DataControlSourceV1Listener{
-			Send: func(mime string, fd int) {
-				serveFD(mimes[mime], fd)
-			},
-			Cancelled: func() {
-				if d.ownedWlr.ID() == src.ID() {
-					d.releaseOwned()
-				}
-			},
+			Send:      onSend,
+			Cancelled: func() { onSourceCancel(src) },
 		})
 		if err := d.wlrDev.SetSelection(src); err != nil {
 			_ = src.Destroy()
 			return err
 		}
-		prevCancel = d.clearOwnedProxies()
-		d.ownedWlr = src
+		newSrc = src
 
-	default:
+	case !d.dataDeviceMgr.IsZero() && !d.dataDevice.IsZero():
 		src, err := d.dataDeviceMgr.CreateDataSource()
 		if err != nil {
 			return err
 		}
-		for m := range mimes {
-			if err := src.Offer(m); err != nil {
-				_ = src.Destroy()
-				return err
-			}
+		if err := offerAllMIMEs(src, mimes); err != nil {
+			_ = src.Destroy()
+			return err
 		}
 		src.SetListener(core.DataSourceListener{
-			Send: func(mime string, fd int) {
-				serveFD(mimes[mime], fd)
-			},
-			Cancelled: func() {
-				if d.ownedWL.ID() == src.ID() {
-					d.releaseOwned()
-				}
-			},
+			Send:      onSend,
+			Cancelled: func() { onSourceCancel(src) },
 		})
 		if err := d.dataDevice.SetSelection(src, serial); err != nil {
 			_ = src.Destroy()
 			return err
 		}
-		prevCancel = d.clearOwnedProxies()
-		d.ownedWL = src
+		newSrc = src
+
+	default:
+		return wlx.ErrUnsupported
 	}
 
 	// Install new ownership before invoking the previous owner's cancellation
 	// callback so a reentrant SetSelection inside prevCancel supersedes cleanly.
-	d.ownedData = mimes
+	prevCancel := d.clearOwnedProxies()
+	d.ownedSrc = newSrc
 	d.ownedOnCancel = onCancelled
 	if d.conn != nil {
 		_ = d.conn.TryFlush()
@@ -482,11 +453,9 @@ func (d *Device) StartDrag(origin, icon core.Surface, mimes map[string][]byte, a
 	if err != nil {
 		return nil, err
 	}
-	for m := range mimes {
-		if err := src.Offer(m); err != nil {
-			_ = src.Destroy()
-			return nil, err
-		}
+	if err := offerAllMIMEs(src, mimes); err != nil {
+		_ = src.Destroy()
+		return nil, err
 	}
 	if src.Version() >= 3 && actions != 0 {
 		if err := src.SetActions(actions); err != nil {
@@ -576,19 +545,10 @@ func (d *Device) Close() {
 }
 
 func (d *Device) clearOwnedProxies() func() {
-	if !d.ownedExt.IsZero() {
-		_ = d.ownedExt.Destroy()
-		d.ownedExt = wp.DataControlSourceV1{}
+	if d.ownedSrc != nil {
+		_ = d.ownedSrc.Destroy()
+		d.ownedSrc = nil
 	}
-	if !d.ownedWlr.IsZero() {
-		_ = d.ownedWlr.Destroy()
-		d.ownedWlr = wlr.DataControlSourceV1{}
-	}
-	if !d.ownedWL.IsZero() {
-		_ = d.ownedWL.Destroy()
-		d.ownedWL = core.DataSource{}
-	}
-	d.ownedData = nil
 	fn := d.ownedOnCancel
 	d.ownedOnCancel = nil
 	return fn
@@ -679,7 +639,7 @@ func (d *Device) initDataControl() {
 		}
 		// Upgrade from zwlr_data_control_v1 if it was bound before ext arrived.
 		if !d.wlrDev.IsZero() {
-			if !d.ownedWlr.IsZero() {
+			if _, ownsWlr := d.ownedSrc.(wlr.DataControlSourceV1); ownsWlr {
 				return
 			}
 			_ = d.wlrDev.Destroy()
@@ -731,12 +691,17 @@ func (d *Device) initDataControl() {
 	}
 }
 
+func (d *Device) trackOffer(raw rawOffer, wl core.DataOffer) *Offer {
+	off := &Offer{conn: d.conn, id: raw.ID(), raw: raw, wl: wl}
+	d.offers[off.id] = off
+	return off
+}
+
 func (d *Device) registerWLOffer(o core.DataOffer) {
 	if d.closed || o.IsZero() {
 		return
 	}
-	off := &Offer{conn: d.conn, id: o.ID(), wl: o}
-	d.offers[off.id] = off
+	off := d.trackOffer(o, o)
 	o.SetListener(core.DataOfferListener{
 		Offer:         func(mime string) { off.mimes = append(off.mimes, mime) },
 		SourceActions: func(actions uint32) { off.sourceActions = actions },
@@ -748,8 +713,7 @@ func (d *Device) registerExtOffer(o wp.DataControlOfferV1) {
 	if d.closed || o.IsZero() {
 		return
 	}
-	off := &Offer{conn: d.conn, id: o.ID(), ext: o}
-	d.offers[off.id] = off
+	off := d.trackOffer(o, core.DataOffer{})
 	o.SetListener(wp.DataControlOfferV1Listener{
 		Offer: func(mime string) { off.mimes = append(off.mimes, mime) },
 	})
@@ -759,8 +723,7 @@ func (d *Device) registerWlrOffer(o wlr.DataControlOfferV1) {
 	if d.closed || o.IsZero() {
 		return
 	}
-	off := &Offer{conn: d.conn, id: o.ID(), wlr: o}
-	d.offers[off.id] = off
+	off := d.trackOffer(o, core.DataOffer{})
 	o.SetListener(wlr.DataControlOfferV1Listener{
 		Offer: func(mime string) { off.mimes = append(off.mimes, mime) },
 	})

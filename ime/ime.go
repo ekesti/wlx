@@ -301,14 +301,6 @@ func ClampSurroundingText(text string, cursorByte, anchorByte int) (string, int,
 	start := max(mid-MaxSurroundingBytes/2, 0)
 	end := min(start+MaxSurroundingBytes, len(text))
 	start = max(end-MaxSurroundingBytes, 0)
-	if start > lo {
-		start = lo
-		end = min(start+MaxSurroundingBytes, len(text))
-	}
-	if end < hi {
-		end = hi
-		start = max(end-MaxSurroundingBytes, 0)
-	}
 	for start < lo && !utf8.RuneStart(text[start]) {
 		start++
 	}
