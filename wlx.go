@@ -117,3 +117,15 @@ func Connect(opts Options) (Transport, error) {
 	}
 	return nil, fmt.Errorf("%w: no wlx backend registered (import wlx/wire and/or wlx/sys)", ErrUnsupported)
 }
+
+// ClampVersion returns the safe bind version for iface given the compositor's
+// advertised version, the caller's desired maximum, and conn.MaxVersion(iface).
+func ClampVersion(conn Transport, iface *InterfaceDesc, advertised, maxWanted uint32) uint32 {
+	v := min(advertised, maxWanted)
+	if conn != nil {
+		if capVer := conn.MaxVersion(iface); capVer > 0 {
+			v = min(v, capVer)
+		}
+	}
+	return v
+}

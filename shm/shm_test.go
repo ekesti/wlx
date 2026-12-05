@@ -4,6 +4,7 @@ package shm_test
 
 import (
 	"errors"
+	"image"
 	"os"
 	"testing"
 
@@ -187,5 +188,48 @@ func TestShmRingReservationAndFormatBPP(t *testing.T) {
 	}
 	if _, err := ring.Acquire(16, 16, core.ShmFormatArgb8888); !errors.Is(err, wlx.ErrDestroyed) {
 		t.Fatalf("Acquire after Close = %v, want ErrDestroyed", err)
+	}
+}
+
+func TestShmRingPresentOffset(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	defer unix.Close(fds[1])
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		t.Fatalf("ConnectFD: %v", err)
+	}
+	defer conn.Close()
+
+	disp := core.DisplayFromObject(conn.Display())
+	reg, _ := disp.GetRegistry()
+	compObj, _ := reg.Bind(1, &core.CompositorInterface, 5)
+	shmObj, _ := reg.Bind(2, &core.ShmInterface, 1)
+	comp := core.CompositorFromObject(compObj)
+	surf, err := comp.CreateSurface()
+	if err != nil {
+		t.Fatalf("CreateSurface: %v", err)
+	}
+
+	ring := shm.NewRing(core.ShmFromObject(shmObj), 2)
+	defer ring.Close()
+
+	// Tight stride full damage.
+	pix := make([]byte, 8*4*4)
+	if err := ring.Present(surf, pix, 8*4, 8, 4, true, nil); err != nil {
+		t.Fatalf("Present tight: %v", err)
+	}
+	// Non-tight stride + offset + damage rects.
+	strided := make([]byte, (8*4+16)*4)
+	if err := ring.PresentOffset(surf, strided, 8*4+16, 8, 4, -2, -3, false, []image.Rectangle{
+		image.Rect(0, 0, 4, 4),
+		{},
+	}); err != nil {
+		t.Fatalf("PresentOffset strided: %v", err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
 	}
 }

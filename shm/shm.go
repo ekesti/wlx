@@ -6,6 +6,7 @@ package shm
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"sync"
 
@@ -324,9 +325,82 @@ func (r *Ring) onRelease(b *Buffer) {
 	r.mu.Unlock()
 }
 
+// Present copies BGRA/BGRX pixels (XRGB8888 when opaque, ARGB8888 otherwise)
+// into an acquired ring slot, attaches it to surface, marks damage (using
+// damage_buffer on wl_surface v4+ and full-surface damage when damage is empty),
+// and commits surface.
+func (r *Ring) Present(surface core.Surface, pix []byte, stride, width, height int, opaque bool, damage []image.Rectangle) error {
+	return r.PresentOffset(surface, pix, stride, width, height, 0, 0, opaque, damage)
+}
+
+// PresentOffset is like Present, additionally applying a surface-local attachment
+// offset (using wl_surface.offset on v5+ or attach(dx, dy) on earlier versions).
+func (r *Ring) PresentOffset(surface core.Surface, pix []byte, stride, width, height, offX, offY int, opaque bool, damage []image.Rectangle) error {
+	rowBytes := width * 4
+	if r == nil || surface.IsZero() || width <= 0 || height <= 0 || stride < rowBytes {
+		return nil
+	}
+	format := uint32(core.ShmFormatArgb8888)
+	if opaque {
+		format = core.ShmFormatXrgb8888
+	}
+	buf, err := r.Acquire(int32(width), int32(height), format)
+	if err != nil || buf == nil {
+		return err
+	}
+	dst := buf.Pixels()
+	if stride == rowBytes && len(pix) >= rowBytes*height && len(dst) >= rowBytes*height {
+		copy(dst[:rowBytes*height], pix[:rowBytes*height])
+	} else {
+		dstStride := int(buf.Stride)
+		for y := range height {
+			srcOff := y * stride
+			dstOff := y * dstStride
+			if srcOff+rowBytes > len(pix) || dstOff+rowBytes > len(dst) {
+				break
+			}
+			copy(dst[dstOff:dstOff+rowBytes], pix[srcOff:srcOff+rowBytes])
+		}
+	}
+
+	surfVer := surface.Version()
+	if (offX != 0 || offY != 0) && surfVer >= 5 {
+		_ = surface.Attach(buf.WL, 0, 0)
+		_ = surface.Offset(int32(offX), int32(offY))
+	} else {
+		_ = surface.Attach(buf.WL, int32(offX), int32(offY))
+	}
+	damageRect := func(x, y, w, h int32) {
+		if surfVer >= 4 {
+			_ = surface.DamageBuffer(x, y, w, h)
+		} else {
+			_ = surface.Damage(x, y, w, h)
+		}
+	}
+	if len(damage) == 0 {
+		damageRect(0, 0, int32(width), int32(height))
+	} else {
+		for _, rect := range damage {
+			if rect.Empty() {
+				continue
+			}
+			damageRect(int32(rect.Min.X), int32(rect.Min.Y), int32(rect.Dx()), int32(rect.Dy()))
+		}
+	}
+	r.MarkCommitted(buf)
+	if err := surface.Commit(); err != nil {
+		r.Cancel(buf)
+		return err
+	}
+	return nil
+}
+
 // Close destroys idle/compositor-owned buffers and retires any buffer currently
 // checked out by a writer so its mapping stays valid until Cancel/MarkCommitted.
 func (r *Ring) Close() {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	r.closed = true
 	kept := r.slots[:0]
