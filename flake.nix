@@ -34,6 +34,7 @@
                 ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
                   wayland
                   wayland-protocols
+                  wlr-protocols
                   wayland-scanner
                   vulkan-loader
                   vulkan-validation-layers
@@ -45,6 +46,7 @@
             }
             // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
               WAYLAND_PROTOCOLS_DIR = "${pkgs.wayland-protocols}/share/wayland-protocols";
+              WLR_PROTOCOLS_DIR = "${pkgs.wlr-protocols}/share/wlr-protocols";
               WAYLAND_XML = "${pkgs.wayland-scanner}/share/wayland/wayland.xml";
               VK_LAYER_PATH = "${pkgs.vulkan-validation-layers}/share/vulkan/explicit_layer.d";
               LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [

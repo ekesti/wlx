@@ -9,6 +9,7 @@ import (
 
 	"github.com/ekesti/wlx"
 	"github.com/ekesti/wlx/proto/core"
+	"github.com/ekesti/wlx/proto/wlr"
 	"github.com/ekesti/wlx/proto/wp"
 	"github.com/ekesti/wlx/proto/xdg"
 	"github.com/ekesti/wlx/proto/zwp"
@@ -119,6 +120,22 @@ func TestSignaturesMatchWaylandScanner(t *testing.T) {
 			},
 		},
 		{
+			xmlPath: filepath.Join(protoDir, "unstable/xdg-foreign/xdg-foreign-unstable-v2.xml"),
+			ifaces: []*wlx.InterfaceDesc{
+				&xdg.ExporterV2Interface,
+				&xdg.ImporterV2Interface,
+				&xdg.ExportedV2Interface,
+				&xdg.ImportedV2Interface,
+			},
+		},
+		{
+			xmlPath: filepath.Join(protoDir, "unstable/xdg-output/xdg-output-unstable-v1.xml"),
+			ifaces: []*wlx.InterfaceDesc{
+				&xdg.OutputManagerV1Interface,
+				&xdg.OutputV1Interface,
+			},
+		},
+		{
 			xmlPath: filepath.Join(protoDir, "stable/linux-dmabuf/linux-dmabuf-v1.xml"),
 			ifaces: []*wlx.InterfaceDesc{
 				&wp.LinuxDmabufV1Interface,
@@ -178,6 +195,33 @@ func TestSignaturesMatchWaylandScanner(t *testing.T) {
 				&zwp.TextInputV3Interface,
 			},
 		},
+	}
+
+	if wlrDir := os.Getenv("WLR_PROTOCOLS_DIR"); wlrDir != "" {
+		cases = append(cases,
+			struct {
+				xmlPath string
+				ifaces  []*wlx.InterfaceDesc
+			}{
+				xmlPath: filepath.Join(wlrDir, "unstable/wlr-layer-shell-unstable-v1.xml"),
+				ifaces: []*wlx.InterfaceDesc{
+					&wlr.LayerShellV1Interface,
+					&wlr.LayerSurfaceV1Interface,
+				},
+			},
+			struct {
+				xmlPath string
+				ifaces  []*wlx.InterfaceDesc
+			}{
+				xmlPath: filepath.Join(wlrDir, "unstable/wlr-data-control-unstable-v1.xml"),
+				ifaces: []*wlx.InterfaceDesc{
+					&wlr.DataControlManagerV1Interface,
+					&wlr.DataControlDeviceV1Interface,
+					&wlr.DataControlSourceV1Interface,
+					&wlr.DataControlOfferV1Interface,
+				},
+			},
+		)
 	}
 
 	for _, tc := range cases {
