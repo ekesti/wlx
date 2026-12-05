@@ -325,6 +325,18 @@ func (c *Conn) DisplayFD() int {
 	return c.fd
 }
 
+func (c *Conn) MaxVersion(iface *wlx.InterfaceDesc) uint32 {
+	if iface == nil {
+		return 0
+	}
+	if iface.IsCore {
+		if cVer := cInterfaceInfo(iface).version; cVer > 0 && cVer < iface.Version {
+			return cVer
+		}
+	}
+	return iface.Version
+}
+
 func (c *Conn) RawDisplay() uintptr {
 	if c.closeState.Load()&connClosedBit != 0 {
 		return 0

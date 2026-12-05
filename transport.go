@@ -286,6 +286,11 @@ type Transport interface {
 	// DisplayFD returns the underlying Wayland socket file descriptor for polling.
 	DisplayFD() int
 
+	// MaxVersion returns the maximum protocol version supported by this transport
+	// for iface (on sys, clamped to the loaded libwayland-client core interface
+	// version so callers can safely clamp Registry.Bind versions).
+	MaxVersion(iface *InterfaceDesc) uint32
+
 	// Marshal sends a Wayland request on obj.
 	// If the request creates a new object, newIface and newVersion describe it
 	// and the created Object is returned. Destructor semantics are driven by

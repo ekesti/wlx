@@ -54,15 +54,16 @@ type queuedFD struct {
 
 // Conn is a pure-Go Wayland wire protocol connection implementing wlx.Transport.
 type Conn struct {
-	mu        sync.Mutex
-	fd        int
-	closeFD   int // eventfd written once on Close(), never drained (level-triggered for all waiters)
-	rtWakeFD  int // eventfd for concurrent Roundtrip completion wakeups
-	ioRefs    int
-	rtPollers atomic.Int32
-	closed    bool
-	fatalErr  error
-	peerEOF   error
+	mu           sync.Mutex
+	fd           int
+	closeFD      int // eventfd written once on Close(), never drained (level-triggered for all waiters)
+	rtWakeFD     int // eventfd for concurrent Roundtrip completion wakeups
+	ioRefs       int
+	readPrepared int
+	rtPollers    atomic.Int32
+	closed       bool
+	fatalErr     error
+	peerEOF      error
 
 	nextGen uint64
 
@@ -192,6 +193,13 @@ func (c *Conn) DisplayFD() int {
 		return -1
 	}
 	return c.fd
+}
+
+func (c *Conn) MaxVersion(iface *wlx.InterfaceDesc) uint32 {
+	if iface == nil {
+		return 0
+	}
+	return iface.Version
 }
 
 func (c *Conn) Err() error {
@@ -478,10 +486,17 @@ func (c *Conn) DestroyProxy(obj wlx.Object) {
 }
 
 // Flush transmits all queued outbound bytes and FDs to the compositor socket.
-// If the socket write buffer is temporarily full (EAGAIN), Flush polls both
-// POLLOUT and POLLIN (draining incoming socket bytes into the inbound buffer
-// without dispatching callbacks) to avoid bidirectional Wayland socket deadlocks.
+// If the socket write buffer is temporarily full (EAGAIN) and an external caller
+// holds an active PrepareRead, Flush returns unix.EAGAIN immediately so an
+// event loop can register POLLOUT without blocking other event sources.
+// Otherwise, Flush polls both POLLOUT and POLLIN (draining incoming socket
+// bytes into the inbound buffer without dispatching callbacks) to avoid
+// bidirectional Wayland socket deadlocks.
 func (c *Conn) Flush() error {
+	return c.flush(true)
+}
+
+func (c *Conn) flush(nonBlockWhenPrepared bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -524,6 +539,9 @@ func (c *Conn) Flush() error {
 				continue
 			}
 			if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK) {
+				if nonBlockWhenPrepared && c.readPrepared > 0 {
+					return unix.EAGAIN
+				}
 				fd, closeFD := c.fd, c.closeFD
 				c.ioRefs++
 				pfd := [2]unix.PollFd{
@@ -532,13 +550,16 @@ func (c *Conn) Flush() error {
 				}
 				c.mu.Unlock()
 				_, perr := unix.Poll(pfd[:], -1)
-				if perr == nil && pfd[0].Revents&unix.POLLIN != 0 {
-					_ = c.ReadEvents()
-				}
 				c.releasePollFDs()
 				c.mu.Lock()
 				if err := c.stateErrLocked(); err != nil {
 					return err
+				}
+				if perr == nil && pfd[0].Revents&unix.POLLIN != 0 {
+					_ = c.readEventsLocked()
+					if err := c.stateErrLocked(); err != nil {
+						return err
+					}
 				}
 				if perr != nil && !errors.Is(perr, unix.EINTR) {
 					c.fatalErr = fmt.Errorf("wlx/wire: pollout: %w", perr)
@@ -611,10 +632,17 @@ func (c *Conn) PrepareRead() (bool, error) {
 		c.fatalErr = c.peerEOF
 		return false, c.fatalErr
 	}
+	c.readPrepared++
 	return true, nil
 }
 
-func (c *Conn) CancelRead() {}
+func (c *Conn) CancelRead() {
+	c.mu.Lock()
+	if c.readPrepared > 0 {
+		c.readPrepared--
+	}
+	c.mu.Unlock()
+}
 
 func (c *Conn) sendmsgLocked(p, oob []byte) (int, error) {
 	c.sendMsg = unix.Msghdr{}
@@ -659,6 +687,9 @@ func (c *Conn) recvmsgLocked() (n, oobn, flags int, err error) {
 func (c *Conn) ReadEvents() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.readPrepared > 0 {
+		c.readPrepared--
+	}
 	return c.readEventsLocked()
 }
 
@@ -971,7 +1002,7 @@ func (c *Conn) Roundtrip() error {
 }
 
 func (c *Conn) waitRoundtrip(w *roundtripWaiter) error {
-	if err := c.Flush(); err != nil {
+	if err := c.flush(false); err != nil {
 		// If Flush hit EPIPE/ECONNRESET after the compositor queued wl_display.error,
 		// surface the decoded ProtocolError instead of a generic write error.
 		if derr := c.DispatchPending(); derr != nil {
@@ -1037,6 +1068,8 @@ func (c *Conn) waitRoundtrip(w *roundtripWaiter) error {
 			if err := c.ReadEvents(); err != nil {
 				return err
 			}
+		} else {
+			c.CancelRead()
 		}
 	}
 	return nil

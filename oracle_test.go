@@ -522,58 +522,72 @@ func TestCloseInsideCallbackAndSafetyBothBackends(t *testing.T) {
 	}
 }
 
-// TestSysFlushAfterPrepareReadAndPostDisconnectMarshal tests sys-specific fixes:
-// - Flush under an active PrepareRead returns EAGAIN on backpressure instead of deadlocking.
+// TestSysHardeningFixes tests backend parity & sys-specific fixes:
+// - Flush under an active PrepareRead returns EAGAIN on backpressure on BOTH wire and sys.
+// - MaxVersion returns non-zero supported version bounds on BOTH wire and sys.
 // - Marshal after peer disconnect surfaces an error instead of returning nil.
 // - Concurrent Marshal and DestroyProxy never crash or race.
 func TestSysHardeningFixes(t *testing.T) {
-	// 1. Flush under active PrepareRead must not deadlock when send buffer is full.
-	conn, srvFD := makePairConn(t, wlx.BackendSys)
-	_ = unix.SetsockoptInt(conn.DisplayFD(), unix.SOL_SOCKET, unix.SO_SNDBUF, 4096)
-	_ = unix.SetsockoptInt(srvFD, unix.SOL_SOCKET, unix.SO_RCVBUF, 4096)
+	// 1. Flush under active PrepareRead must return EAGAIN (no deadlock / no epoll stall) on BOTH wire and sys.
+	for _, b := range []wlx.Backend{wlx.BackendWire, wlx.BackendSys} {
+		conn, srvFD := makePairConn(t, b)
+		if mv := conn.MaxVersion(&core.CompositorInterface); mv == 0 || mv > core.CompositorInterface.Version {
+			_ = conn.Close()
+			_ = unix.Close(srvFD)
+			t.Fatalf("[%s] MaxVersion(wl_compositor) = %d, want 1..%d", conn.BackendName(), mv, core.CompositorInterface.Version)
+		}
+		if mv := conn.MaxVersion(&xdg.OutputManagerV1Interface); mv != xdg.OutputManagerV1Interface.Version {
+			_ = conn.Close()
+			_ = unix.Close(srvFD)
+			t.Fatalf("[%s] MaxVersion(zxdg_output_manager_v1) = %d, want %d", conn.BackendName(), mv, xdg.OutputManagerV1Interface.Version)
+		}
 
-	disp := core.DisplayFromObject(conn.Display())
-	reg, _ := disp.GetRegistry()
-	compObj, _ := reg.Bind(1, &core.CompositorInterface, 4)
-	surf, _ := core.CompositorFromObject(compObj).CreateSurface()
+		_ = unix.SetsockoptInt(conn.DisplayFD(), unix.SOL_SOCKET, unix.SO_SNDBUF, 4096)
+		_ = unix.SetsockoptInt(srvFD, unix.SOL_SOCKET, unix.SO_RCVBUF, 4096)
 
-	// Make socket readable so a nested PrepareRead+ReadEvents inside Flush would have stalled.
-	var ev []byte
-	ev = binary.LittleEndian.AppendUint32(ev, reg.ID())
-	ev = binary.LittleEndian.AppendUint32(ev, (12<<16)|1) // global_remove
-	ev = binary.LittleEndian.AppendUint32(ev, 99)
-	_, _ = unix.Write(srvFD, ev)
+		disp := core.DisplayFromObject(conn.Display())
+		reg, _ := disp.GetRegistry()
+		compObj, _ := reg.Bind(1, &core.CompositorInterface, 4)
+		surf, _ := core.CompositorFromObject(compObj).CreateSurface()
 
-	ready, err := conn.PrepareRead()
-	if err != nil || !ready {
+		// Make socket readable so a nested PrepareRead+ReadEvents inside Flush would have stalled.
+		var ev []byte
+		ev = binary.LittleEndian.AppendUint32(ev, reg.ID())
+		ev = binary.LittleEndian.AppendUint32(ev, (12<<16)|1) // global_remove
+		ev = binary.LittleEndian.AppendUint32(ev, 99)
+		_, _ = unix.Write(srvFD, ev)
+
+		ready, err := conn.PrepareRead()
+		if err != nil || !ready {
+			_ = conn.Close()
+			_ = unix.Close(srvFD)
+			t.Fatalf("[%s] PrepareRead: ready=%v err=%v", conn.BackendName(), ready, err)
+		}
+		// Fill send buffer until Flush hits EAGAIN.
+		flushDone := make(chan error, 1)
+		go func() {
+			for i := 0; i < 4000; i++ {
+				_ = surf.DamageBuffer(0, 0, 100, 100)
+				if ferr := conn.Flush(); ferr != nil {
+					flushDone <- ferr
+					return
+				}
+			}
+			flushDone <- nil
+		}()
+		select {
+		case ferr := <-flushDone:
+			if !errors.Is(ferr, unix.EAGAIN) {
+				t.Fatalf("[%s] Flush under PrepareRead = %v, want EAGAIN", conn.BackendName(), ferr)
+			}
+		case <-time.After(2 * time.Second):
+			_ = unix.Close(srvFD)
+			t.Fatalf("[%s] Flush deadlocked/blocked while PrepareRead was active", conn.BackendName())
+		}
+		conn.CancelRead()
 		_ = conn.Close()
 		_ = unix.Close(srvFD)
-		t.Fatalf("PrepareRead: ready=%v err=%v", ready, err)
 	}
-	// Fill send buffer until Flush hits EAGAIN.
-	flushDone := make(chan error, 1)
-	go func() {
-		for i := 0; i < 4000; i++ {
-			_ = surf.DamageBuffer(0, 0, 100, 100)
-			if ferr := conn.Flush(); ferr != nil {
-				flushDone <- ferr
-				return
-			}
-		}
-		flushDone <- nil
-	}()
-	select {
-	case ferr := <-flushDone:
-		if !errors.Is(ferr, unix.EAGAIN) {
-			t.Fatalf("sys Flush under PrepareRead = %v, want EAGAIN", ferr)
-		}
-	case <-time.After(2 * time.Second):
-		_ = unix.Close(srvFD)
-		t.Fatalf("sys Flush deadlocked while PrepareRead was active")
-	}
-	conn.CancelRead()
-	_ = conn.Close()
-	_ = unix.Close(srvFD)
 
 	// 2. Post-disconnect Marshal must return an error once libwayland records display error, not nil.
 	conn2, srvFD2 := makePairConn(t, wlx.BackendSys)
