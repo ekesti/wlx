@@ -285,7 +285,7 @@ func (l *Loop) Run() error {
 // when tasks ran or arrived so sustained Go work never starves compositor events.
 func (l *Loop) Step() error {
 	if l == nil || l.conn == nil || l.epfd < 0 {
-		return nil
+		return wlx.ErrDestroyed
 	}
 
 	didTasks := l.drainTasks()
@@ -298,12 +298,14 @@ func (l *Loop) Step() error {
 			return fmt.Errorf("wlx/loop: dispatch_pending: %w", err)
 		}
 		l.drainTasks()
-		_ = l.conn.Flush()
+		if err := l.conn.TryFlush(); err != nil && !errors.Is(err, unix.EAGAIN) {
+			return fmt.Errorf("wlx/loop: flush: %w", err)
+		}
 		return nil
 	}
 
 	wantWrite := false
-	if err := l.conn.Flush(); err != nil {
+	if err := l.conn.TryFlush(); err != nil {
 		if errors.Is(err, unix.EAGAIN) {
 			wantWrite = true
 			_ = unix.EpollCtl(l.epfd, unix.EPOLL_CTL_MOD, l.wlfd, &unix.EpollEvent{
@@ -371,7 +373,9 @@ func (l *Loop) Step() error {
 		}
 	}
 	l.drainTasks()
-	_ = l.conn.Flush()
+	if err := l.conn.TryFlush(); err != nil && !errors.Is(err, unix.EAGAIN) {
+		return fmt.Errorf("wlx/loop: flush: %w", err)
+	}
 	return nil
 }
 

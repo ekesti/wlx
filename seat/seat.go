@@ -7,6 +7,7 @@ package seat
 
 import (
 	"encoding/binary"
+	"errors"
 	"time"
 
 	"github.com/ekesti/wlx"
@@ -167,7 +168,9 @@ func (m *Manager) HideCursor(enterSerial uint32) error {
 		return err
 	}
 	if m.conn != nil {
-		return m.conn.Flush()
+		if err := m.conn.TryFlush(); err != nil && !errors.Is(err, unix.EAGAIN) {
+			return err
+		}
 	}
 	return nil
 }
@@ -181,7 +184,9 @@ func (m *Manager) SetCursorShape(enterSerial, shape uint32) error {
 		return err
 	}
 	if m.conn != nil {
-		return m.conn.Flush()
+		if err := m.conn.TryFlush(); err != nil && !errors.Is(err, unix.EAGAIN) {
+			return err
+		}
 	}
 	return nil
 }
@@ -236,6 +241,9 @@ func (m *Manager) updateDevices(caps uint32) {
 					}
 				},
 				AxisDiscrete: func(axis uint32, discrete int32) {
+					if discrete != 0 {
+						m.axis.HasAxis = true
+					}
 					if axis == core.PointerAxisVerticalScroll {
 						m.axis.DiscreteY += discrete
 					} else {
@@ -243,6 +251,9 @@ func (m *Manager) updateDevices(caps uint32) {
 					}
 				},
 				AxisValue120: func(axis uint32, v120 int32) {
+					if v120 != 0 {
+						m.axis.HasAxis = true
+					}
 					if axis == core.PointerAxisVerticalScroll {
 						m.axis.Value120Y += v120
 					} else {
@@ -281,8 +292,9 @@ func (m *Manager) updateDevices(caps uint32) {
 					if err != nil {
 						return
 					}
-					m.handler.KeyboardKeymap(mem)
+					keymap := append([]byte(nil), mem...)
 					_ = unix.Munmap(mem)
+					m.handler.KeyboardKeymap(keymap)
 				},
 				Enter: func(serial uint32, surf core.Surface, rawKeys []byte) {
 					if m.handler.KeyboardEnter == nil {
@@ -367,7 +379,7 @@ func (m *Manager) updateDevices(caps uint32) {
 func (m *Manager) flushAxis() {
 	f := m.axis
 	m.axis = AxisFrame{}
-	if !f.HasAxis && !f.AnyStop() {
+	if !f.HasAxis && !f.AnyStop() && f.Value120X == 0 && f.Value120Y == 0 && f.DiscreteX == 0 && f.DiscreteY == 0 {
 		return
 	}
 	if m.handler.PointerAxis != nil {

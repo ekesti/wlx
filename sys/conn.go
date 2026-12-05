@@ -645,6 +645,16 @@ func (c *Conn) checkRet(dpy uintptr, op string, ret int32) error {
 }
 
 func (c *Conn) Flush() error {
+	return c.flush(false)
+}
+
+// TryFlush attempts a non-blocking wl_display_flush, returning unix.EAGAIN
+// immediately when the Wayland socket send buffer is full.
+func (c *Conn) TryFlush() error {
+	return c.flush(true)
+}
+
+func (c *Conn) flush(alwaysNonBlock bool) error {
 	dpy := c.enterC()
 	if dpy == 0 {
 		return wlx.ErrDisconnected
@@ -664,10 +674,9 @@ func (c *Conn) Flush() error {
 			continue
 		}
 		if e == unix.EAGAIN || e == unix.EWOULDBLOCK {
-			// If the caller already holds an active PrepareRead, do not nest a second
-			// wl_display_prepare_read/wl_display_read_events (which would deadlock in
-			// libwayland); return EAGAIN so the caller's event loop polls POLLOUT.
-			if c.readPrepared.Load() > 0 {
+			// If non-blocking was requested or the caller holds an active PrepareRead,
+			// return EAGAIN immediately so an event loop polls POLLOUT without blocking.
+			if alwaysNonBlock || c.readPrepared.Load() > 0 {
 				return unix.EAGAIN
 			}
 			prepared := wlDisplayPrepareRead(dpy) == 0

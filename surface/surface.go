@@ -146,7 +146,7 @@ func ExportToplevel(conn wlx.Transport, exporter xdg.ExporterV2, surf core.Surfa
 		unexported = true
 		_ = exp.Destroy()
 		if conn != nil {
-			_ = conn.Flush()
+			_ = conn.TryFlush()
 		}
 	}
 	exp.SetListener(xdg.ExportedV2Listener{

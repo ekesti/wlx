@@ -306,6 +306,10 @@ type Transport interface {
 	// Flush writes all queued outbound requests and FDs to the compositor socket.
 	Flush() error
 
+	// TryFlush attempts a non-blocking flush of queued outbound requests and FDs,
+	// returning unix.EAGAIN immediately if the socket write buffer is full.
+	TryFlush() error
+
 	// Roundtrip sends wl_display.sync and dispatches until the server replies.
 	Roundtrip() error
 

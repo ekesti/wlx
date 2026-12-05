@@ -4,10 +4,12 @@ package loop_test
 
 import (
 	"encoding/binary"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ekesti/wlx"
 	"github.com/ekesti/wlx/loop"
 	"github.com/ekesti/wlx/proto/core"
 	"github.com/ekesti/wlx/wire"
@@ -81,5 +83,73 @@ func TestLoopPostSignalTimerAndWaylandEvent(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("Run did not exit after Quit")
+	}
+}
+
+func TestLoopClosedRunDoesNotSpinAndBackpressureStaysResponsive(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	defer unix.Close(fds[1])
+	_ = unix.SetsockoptInt(fds[0], unix.SOL_SOCKET, unix.SO_SNDBUF, 4096)
+	_ = unix.SetsockoptInt(fds[1], unix.SOL_SOCKET, unix.SO_RCVBUF, 4096)
+
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		t.Fatalf("ConnectFD: %v", err)
+	}
+	defer conn.Close()
+
+	l, err := loop.New(conn, nil)
+	if err != nil {
+		t.Fatalf("loop.New: %v", err)
+	}
+
+	// Fill socket send buffer until TryFlush hits EAGAIN.
+	disp := core.DisplayFromObject(conn.Display())
+	hitBackpressure := false
+	for range 4000 {
+		if _, err := disp.Sync(); err != nil {
+			t.Fatalf("Sync: %v", err)
+		}
+		if err := conn.TryFlush(); errors.Is(err, unix.EAGAIN) {
+			hitBackpressure = true
+			break
+		}
+	}
+	if !hitBackpressure {
+		t.Log("could not saturate socket send buffer on this kernel; continuing")
+	}
+
+	// Even with a full Wayland socket, a posted task + Quit must wake and return promptly.
+	var ran atomic.Bool
+	done := make(chan error, 1)
+	go func() { done <- l.Run() }()
+	l.Post(func() {
+		ran.Store(true)
+		l.Quit()
+	})
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run under backpressure: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Loop.Run stalled under Wayland socket backpressure")
+	}
+	if !ran.Load() {
+		t.Fatal("posted task did not run under backpressure")
+	}
+
+	// Calling Run after Close (without Quit) must fail immediately with wlx.ErrDestroyed instead of spinning.
+	l.Close()
+	l2, err := loop.New(conn, nil)
+	if err != nil {
+		t.Fatalf("loop.New 2: %v", err)
+	}
+	l2.Close()
+	if err := l2.Run(); !errors.Is(err, wlx.ErrDestroyed) {
+		t.Fatalf("Run after Close = %v, want ErrDestroyed", err)
 	}
 }

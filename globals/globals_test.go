@@ -14,6 +14,8 @@ import (
 	"github.com/ekesti/wlx/wire"
 )
 
+var _ globals.RemoveHandler = (*output.Manager)(nil)
+
 func TestBindLiveCompositor(t *testing.T) {
 	if os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("WAYLAND_SOCKET") == "" {
 		t.Skip("no live Wayland display available")

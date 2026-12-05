@@ -36,16 +36,16 @@ type Info struct {
 	HasLogical bool
 }
 
-// RotationDegrees converts the Wayland wl_output::transform enum into clockwise
-// rotation degrees (0, 90, 180, or 270).
+// RotationDegrees converts the Wayland wl_output::transform enum (which defines
+// 90 and 270 counterclockwise) into clockwise rotation degrees (0, 90, 180, or 270).
 func (o *Info) RotationDegrees() int {
 	switch o.Transform {
-	case 1, 5: // 90, flipped_90
-		return 90
+	case 1, 5: // 90 CCW, flipped_90 CCW -> 270 CW
+		return 270
 	case 2, 6: // 180, flipped_180
 		return 180
-	case 3, 7: // 270, flipped_270
-		return 270
+	case 3, 7: // 270 CCW, flipped_270 CCW -> 90 CW
+		return 90
 	default:
 		return 0
 	}
@@ -101,6 +101,7 @@ type Manager struct {
 	handler      Handler
 	xdgOutputMgr xdg.OutputManagerV1
 	outputs      map[uint32]*Info
+	closed       bool
 }
 
 // New creates a Manager bound to conn.
@@ -115,6 +116,9 @@ func New(conn wlx.Transport, handler Handler) *Manager {
 // HandleGlobal binds wl_output and zxdg_output_manager_v1 globals from wl_registry.global.
 // Returns true if the global was handled.
 func (m *Manager) HandleGlobal(reg core.Registry, name uint32, iface string, ver uint32) bool {
+	if m.closed {
+		return false
+	}
 	switch iface {
 	case core.OutputInterface.Name:
 		obj, err := reg.Bind(name, &core.OutputInterface, wlx.ClampVersion(m.conn, &core.OutputInterface, ver, 4))
@@ -184,32 +188,43 @@ func (m *Manager) HandleGlobal(reg core.Registry, name uint32, iface string, ver
 }
 
 // HandleGlobalRemove removes and releases the output matching registry name.
-// Returns true if an output was removed.
-func (m *Manager) HandleGlobalRemove(name uint32) bool {
+func (m *Manager) HandleGlobalRemove(name uint32) {
+	if m.closed {
+		return
+	}
 	for id, info := range m.outputs {
 		if info.NameID != name {
 			continue
 		}
 		delete(m.outputs, id)
-		if !info.XdgOutput.IsZero() {
-			_ = info.XdgOutput.Destroy()
-			info.XdgOutput = xdg.OutputV1{}
+		releaseOutputInfo(info)
+		if m.handler.OnRemove != nil {
+			m.handler.OnRemove(id)
 		}
+		return
+	}
+}
+
+func releaseOutputInfo(info *Info) {
+	if info == nil {
+		return
+	}
+	if !info.XdgOutput.IsZero() {
+		_ = info.XdgOutput.Destroy()
+		info.XdgOutput = xdg.OutputV1{}
+	}
+	if !info.Output.IsZero() {
 		if info.Output.Version() >= 3 {
 			_ = info.Output.Release()
 		} else {
 			info.Output.DestroyProxy()
 		}
-		if m.handler.OnRemove != nil {
-			m.handler.OnRemove(id)
-		}
-		return true
+		info.Output = core.Output{}
 	}
-	return false
 }
 
 func (m *Manager) attachXdgOutput(info *Info) {
-	if m.xdgOutputMgr.IsZero() || info == nil || !info.XdgOutput.IsZero() {
+	if m.closed || m.xdgOutputMgr.IsZero() || info == nil || !info.XdgOutput.IsZero() {
 		return
 	}
 	xo, err := m.xdgOutputMgr.GetXdgOutput(info.Output)
@@ -227,6 +242,13 @@ func (m *Manager) attachXdgOutput(info *Info) {
 			info.LogicalW = int(w)
 			info.LogicalH = int(h)
 			info.HasLogical = true
+		},
+		Done: func() {
+			// zxdg_output_v1 v1/v2 signal completion via xdg_output.done; v3+ deprecates
+			// it in favor of wl_output.done.
+			if xo.Version() < 3 && !m.closed && m.handler.OnDone != nil {
+				m.handler.OnDone(info)
+			}
 		},
 		Name: func(connector string) {
 			if connector != "" {
@@ -317,8 +339,19 @@ func (m *Manager) MaxRefreshHz(ids map[uint32]bool) float64 {
 	return best
 }
 
-// Close releases tracked references without closing the underlying transport.
+// Close releases all tracked output proxies and prevents future global handling
+// without closing the underlying transport.
 func (m *Manager) Close() {
-	clear(m.outputs)
-	m.xdgOutputMgr = xdg.OutputManagerV1{}
+	if m == nil || m.closed {
+		return
+	}
+	m.closed = true
+	for id, info := range m.outputs {
+		delete(m.outputs, id)
+		releaseOutputInfo(info)
+	}
+	if !m.xdgOutputMgr.IsZero() {
+		_ = m.xdgOutputMgr.Destroy()
+		m.xdgOutputMgr = xdg.OutputManagerV1{}
+	}
 }

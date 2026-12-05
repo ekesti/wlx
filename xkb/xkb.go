@@ -231,12 +231,21 @@ func (s *State) UTF8(evdevKey uint32) string {
 	if s == nil || s.state == 0 {
 		return ""
 	}
+	xkbCode := evdevKey + 8
 	var buf [32]byte
-	n := s.lib.stateGetUTF8(s.state, evdevKey+8, &buf[0], uintptr(len(buf)))
-	if n <= 0 || int(n) >= len(buf) {
+	n := int(s.lib.stateGetUTF8(s.state, xkbCode, &buf[0], uintptr(len(buf))))
+	if n <= 0 {
 		return ""
 	}
-	return string(buf[:n])
+	if n < len(buf) {
+		return string(buf[:n])
+	}
+	big := make([]byte, n+1)
+	written := int(s.lib.stateGetUTF8(s.state, xkbCode, &big[0], uintptr(len(big))))
+	if written <= 0 || written >= len(big) {
+		return ""
+	}
+	return string(big[:written])
 }
 
 // KeySymToUTF32 converts an XKB keysym to its Unicode code point (0 if none).

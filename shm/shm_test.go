@@ -216,18 +216,26 @@ func TestShmRingPresentOffset(t *testing.T) {
 	ring := shm.NewRing(core.ShmFromObject(shmObj), 2)
 	defer ring.Close()
 
-	// Tight stride full damage.
+	// Tight stride full damage (slot 1, ARGB8888).
 	pix := make([]byte, 8*4*4)
-	if err := ring.Present(surf, pix, 8*4, 8, 4, true, nil); err != nil {
+	if err := ring.Present(surf, pix, 8*4, 8, 4, false, nil); err != nil {
 		t.Fatalf("Present tight: %v", err)
 	}
-	// Non-tight stride + offset + damage rects.
+	// Non-tight stride + offset + damage rects (slot 2, ARGB8888).
 	strided := make([]byte, (8*4+16)*4)
 	if err := ring.PresentOffset(surf, strided, 8*4+16, 8, 4, -2, -3, false, []image.Rectangle{
 		image.Rect(0, 0, 4, 4),
 		{},
 	}); err != nil {
 		t.Fatalf("PresentOffset strided: %v", err)
+	}
+	// Both ARGB8888 slots are now committed/busy -> next Present must return ErrBusy.
+	if err := ring.Present(surf, pix, 8*4, 8, 4, false, nil); !errors.Is(err, shm.ErrBusy) {
+		t.Fatalf("Present when all slots busy = %v, want ErrBusy", err)
+	}
+	// Truncated pixel slice must be rejected before acquiring a slot.
+	if err := ring.Present(surf, pix[:8], 8*4, 8, 4, false, nil); err == nil || errors.Is(err, shm.ErrBusy) {
+		t.Fatalf("Present with truncated pix = %v, want validation error", err)
 	}
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("Flush: %v", err)

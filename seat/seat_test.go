@@ -28,7 +28,7 @@ func TestSeatHotplugPointerAxisAndKeymap(t *testing.T) {
 
 	var (
 		gotFrames []seat.AxisFrame
-		gotKeymap string
+		gotKeymap []byte
 		gotKeys   []uint32
 	)
 	mgr := seat.New(conn, seat.Handler{
@@ -36,7 +36,8 @@ func TestSeatHotplugPointerAxisAndKeymap(t *testing.T) {
 			gotFrames = append(gotFrames, f)
 		},
 		KeyboardKeymap: func(b []byte) {
-			gotKeymap = string(b)
+			// Retain slice directly without copying to verify it outlives callback.
+			gotKeymap = b
 		},
 		KeyboardEnter: func(_ uint32, _ core.Surface, keys []uint32) {
 			gotKeys = append([]uint32(nil), keys...)
@@ -91,6 +92,13 @@ func TestSeatHotplugPointerAxisAndKeymap(t *testing.T) {
 	msg = binary.LittleEndian.AppendUint32(msg, 120)
 	msg = binary.LittleEndian.AppendUint32(msg, ptrID)
 	msg = binary.LittleEndian.AppendUint32(msg, (8<<16)|5) // frame
+	// Also send a high-res value120-only frame without legacy axis event.
+	msg = binary.LittleEndian.AppendUint32(msg, ptrID)
+	msg = binary.LittleEndian.AppendUint32(msg, (16<<16)|9) // axis_value120
+	msg = binary.LittleEndian.AppendUint32(msg, core.PointerAxisVerticalScroll)
+	msg = binary.LittleEndian.AppendUint32(msg, 60)
+	msg = binary.LittleEndian.AppendUint32(msg, ptrID)
+	msg = binary.LittleEndian.AppendUint32(msg, (8<<16)|5) // frame
 	if _, err := unix.Write(fds[1], msg); err != nil {
 		t.Fatalf("write axis frame: %v", err)
 	}
@@ -128,10 +136,13 @@ func TestSeatHotplugPointerAxisAndKeymap(t *testing.T) {
 		t.Fatalf("DispatchPending 2: %v", err)
 	}
 
-	if len(gotFrames) != 1 || !gotFrames[0].IsPrecise() || gotFrames[0].DY != 12.5 || gotFrames[0].Value120Y != 120 {
-		t.Fatalf("gotFrames = %+v, want 1 precise frame DY=12.5 Value120Y=120", gotFrames)
+	if len(gotFrames) != 2 || !gotFrames[0].IsPrecise() || gotFrames[0].DY != 12.5 || gotFrames[0].Value120Y != 120 {
+		t.Fatalf("gotFrames = %+v, want 2 frames starting with DY=12.5 Value120Y=120", gotFrames)
 	}
-	if gotKeymap != string(kmPayload) {
+	if !gotFrames[1].HasAxis || gotFrames[1].Value120Y != 60 {
+		t.Fatalf("value120-only frame = %+v, want HasAxis=true Value120Y=60", gotFrames[1])
+	}
+	if string(gotKeymap) != string(kmPayload) {
 		t.Fatalf("gotKeymap = %q, want %q", gotKeymap, kmPayload)
 	}
 	if len(gotKeys) != 2 || gotKeys[0] != 42 || gotKeys[1] != 30 {

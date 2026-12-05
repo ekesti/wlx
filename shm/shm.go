@@ -5,6 +5,7 @@
 package shm
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"math"
@@ -14,6 +15,10 @@ import (
 	"github.com/ekesti/wlx/proto/core"
 	"golang.org/x/sys/unix"
 )
+
+// ErrBusy is returned by Ring.Present and Ring.PresentOffset when every buffer
+// slot in the ring is currently busy (awaiting wl_buffer.release) or checked out.
+var ErrBusy = errors.New("wlx/shm: all ring buffers are busy")
 
 // Pool is a growable memfd-backed wl_shm_pool.
 type Pool struct {
@@ -137,11 +142,24 @@ func (b *Buffer) Pixels() []byte {
 // Ring manages a small ring of SHM buffers with automatic wl_buffer.release
 // tracking and safe teardown across window resizes.
 type Ring struct {
-	mu       sync.Mutex
-	shm      core.Shm
-	maxSlots int
-	closed   bool
-	slots    []*Buffer
+	mu        sync.Mutex
+	shm       core.Shm
+	maxSlots  int
+	closed    bool
+	slots     []*Buffer
+	onRelease func()
+}
+
+// SetOnRelease registers an optional callback invoked when the compositor
+// releases a committed buffer slot back to the ring. Callers that receive
+// ErrBusy from Present can retry submitting the latest frame here.
+func (r *Ring) SetOnRelease(fn func()) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.onRelease = fn
+	r.mu.Unlock()
 }
 
 func bytesPerPixel(format uint32) (int64, bool) {
@@ -267,7 +285,7 @@ func (r *Ring) Acquire(width, height int32, format uint32) (*Buffer, error) {
 	}
 	wlBuf.SetListener(core.BufferListener{
 		Release: func() {
-			r.onRelease(b)
+			r.handleRelease(b)
 		},
 	})
 	r.slots = append(r.slots, b)
@@ -316,19 +334,25 @@ func (r *Ring) removeAndDestroyLocked(b *Buffer) {
 	destroyBufferLocked(b)
 }
 
-func (r *Ring) onRelease(b *Buffer) {
+func (r *Ring) handleRelease(b *Buffer) {
 	r.mu.Lock()
 	b.busy = false
 	if b.retired && !b.inUse && !b.destroyed {
 		r.removeAndDestroyLocked(b)
 	}
+	cb := r.onRelease
+	closed := r.closed
 	r.mu.Unlock()
+	if !closed && cb != nil {
+		cb()
+	}
 }
 
 // Present copies BGRA/BGRX pixels (XRGB8888 when opaque, ARGB8888 otherwise)
 // into an acquired ring slot, attaches it to surface, marks damage (using
-// damage_buffer on wl_surface v4+ and full-surface damage when damage is empty),
-// and commits surface.
+// damage_buffer on wl_surface v4+ and full-surface damage on earlier versions
+// or when damage is empty), and commits surface.
+// Returns ErrBusy if every ring slot is currently owned by the compositor.
 func (r *Ring) Present(surface core.Surface, pix []byte, stride, width, height int, opaque bool, damage []image.Rectangle) error {
 	return r.PresentOffset(surface, pix, stride, width, height, 0, 0, opaque, damage)
 }
@@ -336,29 +360,44 @@ func (r *Ring) Present(surface core.Surface, pix []byte, stride, width, height i
 // PresentOffset is like Present, additionally applying a surface-local attachment
 // offset (using wl_surface.offset on v5+ or attach(dx, dy) on earlier versions).
 func (r *Ring) PresentOffset(surface core.Surface, pix []byte, stride, width, height, offX, offY int, opaque bool, damage []image.Rectangle) error {
-	rowBytes := width * 4
-	if r == nil || surface.IsZero() || width <= 0 || height <= 0 || stride < rowBytes {
-		return nil
+	if r == nil || surface.IsZero() {
+		return wlx.ErrDestroyed
 	}
+	if width <= 0 || height <= 0 || width > math.MaxInt32 || height > math.MaxInt32 {
+		return fmt.Errorf("wlx/shm: invalid dimensions %dx%d", width, height)
+	}
+	rowBytes64 := int64(width) * 4
+	if rowBytes64 > math.MaxInt32 || int64(stride) < rowBytes64 {
+		return fmt.Errorf("wlx/shm: stride %d smaller than row width %d", stride, rowBytes64)
+	}
+	rowBytes := int(rowBytes64)
+	if height > 1 && stride > (math.MaxInt-rowBytes)/(height-1) {
+		return fmt.Errorf("wlx/shm: stride %d overflows buffer size for height %d", stride, height)
+	}
+	required := (height-1)*stride + rowBytes
+	if len(pix) < required {
+		return fmt.Errorf("wlx/shm: pixel buffer len %d smaller than required %d", len(pix), required)
+	}
+
 	format := uint32(core.ShmFormatArgb8888)
 	if opaque {
 		format = core.ShmFormatXrgb8888
 	}
 	buf, err := r.Acquire(int32(width), int32(height), format)
-	if err != nil || buf == nil {
+	if err != nil {
 		return err
 	}
+	if buf == nil {
+		return ErrBusy
+	}
 	dst := buf.Pixels()
-	if stride == rowBytes && len(pix) >= rowBytes*height && len(dst) >= rowBytes*height {
+	if stride == rowBytes {
 		copy(dst[:rowBytes*height], pix[:rowBytes*height])
 	} else {
 		dstStride := int(buf.Stride)
 		for y := range height {
 			srcOff := y * stride
 			dstOff := y * dstStride
-			if srcOff+rowBytes > len(pix) || dstOff+rowBytes > len(dst) {
-				break
-			}
 			copy(dst[dstOff:dstOff+rowBytes], pix[srcOff:srcOff+rowBytes])
 		}
 	}
@@ -370,22 +409,22 @@ func (r *Ring) PresentOffset(surface core.Surface, pix []byte, stride, width, he
 	} else {
 		_ = surface.Attach(buf.WL, int32(offX), int32(offY))
 	}
-	damageRect := func(x, y, w, h int32) {
-		if surfVer >= 4 {
-			_ = surface.DamageBuffer(x, y, w, h)
+	if surfVer >= 4 {
+		if len(damage) == 0 {
+			_ = surface.DamageBuffer(0, 0, int32(width), int32(height))
 		} else {
-			_ = surface.Damage(x, y, w, h)
-		}
-	}
-	if len(damage) == 0 {
-		damageRect(0, 0, int32(width), int32(height))
-	} else {
-		for _, rect := range damage {
-			if rect.Empty() {
-				continue
+			for _, rect := range damage {
+				if rect.Empty() {
+					continue
+				}
+				_ = surface.DamageBuffer(int32(rect.Min.X), int32(rect.Min.Y), int32(rect.Dx()), int32(rect.Dy()))
 			}
-			damageRect(int32(rect.Min.X), int32(rect.Min.Y), int32(rect.Dx()), int32(rect.Dy()))
 		}
+	} else {
+		// wl_surface.damage expects surface-local coordinates, while damage rects
+		// are in buffer pixels; emit full-surface damage so HiDPI v3 surfaces
+		// never drop updates outside surface bounds.
+		_ = surface.Damage(0, 0, math.MaxInt32, math.MaxInt32)
 	}
 	r.MarkCommitted(buf)
 	if err := surface.Commit(); err != nil {

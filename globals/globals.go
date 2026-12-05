@@ -118,7 +118,7 @@ func (g *Globals) handleGlobal(name uint32, iface string, ver uint32) {
 				g.XdgWmBase.SetListener(xdg.WmBaseListener{
 					Ping: func(serial uint32) {
 						_ = g.XdgWmBase.Pong(serial)
-						_ = g.conn.Flush()
+						_ = g.conn.TryFlush()
 					},
 				})
 			}

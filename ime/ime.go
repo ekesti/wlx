@@ -1,8 +1,8 @@
 //go:build linux
 
 // Package ime implements a double-buffered zwp_text_input_v3 client with
-// UTF-8-safe 4000-byte surrounding-text clamping, enable/disable state tracking,
-// and reentrant Sync deferral during done callbacks.
+// UTF-8-safe 4000-byte surrounding-text clamping, commit serial matching,
+// enable/disable state tracking, and reentrant Sync deferral during done callbacks.
 package ime
 
 import (
@@ -31,11 +31,16 @@ type Event struct {
 
 // State describes the client's desired zwp_text_input_v3 state to commit via Client.Sync.
 type State struct {
-	Enabled        bool
+	Enabled bool
+	// Reset forces a fresh zwp_text_input_v3.enable even if already enabled
+	// (e.g. when focus switches directly between two text fields on the same surface).
+	Reset          bool
 	HasSurrounding bool
 	Surrounding    string
 	CursorByte     int
 	AnchorByte     int
+	// ChangeCause is zwp_text_input_v3::change_cause (0 = input_method, 1 = other).
+	ChangeCause    uint32
 	ContentHint    uint32
 	ContentPurpose uint32
 	CursorX        int32
@@ -60,11 +65,14 @@ type Client struct {
 	seat    core.Seat
 	ti      zwp.TextInputV3
 
-	pending      Event
-	enabled      bool
-	inDone       bool
-	syncDeferred bool
-	deferredSt   State
+	pending         Event
+	enabled         bool
+	sentSurrounding bool
+	commitSerial    uint32
+	inDone          bool
+	syncDeferred    bool
+	deferredSt      State
+	closed          bool
 }
 
 // New creates an IME Client attached to conn.
@@ -78,7 +86,7 @@ func New(conn wlx.Transport, handler Handler) *Client {
 // HandleGlobal binds zwp_text_input_manager_v3 from wl_registry.global.
 // Returns true if the global was handled.
 func (c *Client) HandleGlobal(reg core.Registry, name uint32, iface string, _ uint32) bool {
-	if iface != zwp.TextInputManagerV3Interface.Name {
+	if c.closed || iface != zwp.TextInputManagerV3Interface.Name {
 		return false
 	}
 	if !c.mgr.IsZero() {
@@ -95,7 +103,7 @@ func (c *Client) HandleGlobal(reg core.Registry, name uint32, iface string, _ ui
 
 // BindSeat attaches a bound wl_seat and creates zwp_text_input_v3 if the manager is bound.
 func (c *Client) BindSeat(seat core.Seat) {
-	if seat.IsZero() {
+	if c.closed || seat.IsZero() {
 		return
 	}
 	c.seat = seat
@@ -107,20 +115,37 @@ func (c *Client) Available() bool { return c != nil && !c.mgr.IsZero() }
 
 // Close destroys the bound zwp_text_input_v3 object, if any.
 func (c *Client) Close() {
-	if c == nil {
+	if c == nil || c.closed {
 		return
 	}
+	c.closed = true
 	if !c.ti.IsZero() {
 		_ = c.ti.Destroy()
 		c.ti = zwp.TextInputV3{}
+	}
+	if !c.mgr.IsZero() {
+		_ = c.mgr.Destroy()
+		c.mgr = zwp.TextInputManagerV3{}
 	}
 	c.enabled = false
 	c.pending = Event{}
 	c.syncDeferred = false
 }
 
+func (c *Client) commit() {
+	if c.ti.IsZero() {
+		return
+	}
+	if err := c.ti.Commit(); err == nil {
+		c.commitSerial++
+	}
+	if c.conn != nil {
+		_ = c.conn.TryFlush()
+	}
+}
+
 func (c *Client) init() {
-	if c.mgr.IsZero() || c.seat.IsZero() || !c.ti.IsZero() {
+	if c.closed || c.mgr.IsZero() || c.seat.IsZero() || !c.ti.IsZero() {
 		return
 	}
 	ti, err := c.mgr.GetTextInput(c.seat)
@@ -128,16 +153,24 @@ func (c *Client) init() {
 		return
 	}
 	c.ti = ti
+	c.commitSerial = 0
 	ti.SetListener(zwp.TextInputV3Listener{
 		Enter: func(surf core.Surface) {
+			if c.closed {
+				return
+			}
 			c.pending = Event{}
 			c.enabled = false
+			c.sentSurrounding = false
 			c.syncDeferred = false
 			if c.handler.Enter != nil {
 				c.handler.Enter(surf)
 			}
 		},
 		Leave: func(surf core.Surface) {
+			if c.closed {
+				return
+			}
 			c.pending = Event{}
 			c.syncDeferred = false
 			if c.handler.Leave != nil {
@@ -145,11 +178,9 @@ func (c *Client) init() {
 			}
 			if !c.ti.IsZero() && c.enabled {
 				c.enabled = false
+				c.sentSurrounding = false
 				_ = c.ti.Disable()
-				_ = c.ti.Commit()
-				if c.conn != nil {
-					_ = c.conn.Flush()
-				}
+				c.commit()
 			}
 		},
 		PreeditString: func(text *string, cursorBegin, cursorEnd int32) {
@@ -175,7 +206,10 @@ func (c *Client) init() {
 			c.pending.DeleteBefore = beforeLength
 			c.pending.DeleteAfter = afterLength
 		},
-		Done: func(_ uint32) {
+		Done: func(serial uint32) {
+			if c.closed {
+				return
+			}
 			ev := c.pending
 			c.pending = Event{}
 			c.inDone = true
@@ -183,7 +217,10 @@ func (c *Client) init() {
 				c.handler.Done(ev)
 			}
 			c.inDone = false
-			if c.syncDeferred {
+			// Per zwp_text_input_v3, hold ordinary property updates until done serial
+			// matches our commit count, but apply lifecycle changes (disable/reset)
+			// immediately so focus loss or field switches never leave stale sessions active.
+			if c.syncDeferred && (serial == c.commitSerial || !c.deferredSt.Enabled || c.deferredSt.Reset) {
 				st := c.deferredSt
 				c.syncDeferred = false
 				c.Sync(st)
@@ -193,9 +230,10 @@ func (c *Client) init() {
 }
 
 // Sync applies st to the compositor and commits. If called reentrantly from
-// inside Handler.Done, the commit is deferred until Done finishes.
+// inside Handler.Done, the commit is deferred until Done finishes with a
+// matching serial.
 func (c *Client) Sync(st State) {
-	if c == nil || c.ti.IsZero() {
+	if c == nil || c.closed || c.ti.IsZero() {
 		return
 	}
 	if c.inDone {
@@ -203,49 +241,82 @@ func (c *Client) Sync(st State) {
 		c.syncDeferred = true
 		return
 	}
+	c.syncDeferred = false
 	if !st.Enabled {
 		if c.enabled {
 			c.enabled = false
+			c.sentSurrounding = false
 			_ = c.ti.Disable()
-			_ = c.ti.Commit()
-			if c.conn != nil {
-				_ = c.conn.Flush()
-			}
+			c.commit()
 		}
 		return
 	}
-	if !c.enabled {
+	var clampedText string
+	var clampedCur, clampedAnc int
+	var hasClamped bool
+	invalidateSurrounding := false
+	if st.HasSurrounding {
+		clampedText, clampedCur, clampedAnc, hasClamped = ClampSurroundingText(st.Surrounding, st.CursorByte, st.AnchorByte)
+		if !hasClamped && c.sentSurrounding {
+			// Selection grew past 4000 bytes: re-enable to clear stale surrounding
+			// text on the compositor rather than leaving obsolete offsets active.
+			invalidateSurrounding = true
+		}
+	} else if c.sentSurrounding {
+		invalidateSurrounding = true
+	}
+	if !c.enabled || st.Reset || invalidateSurrounding {
 		c.enabled = true
+		c.sentSurrounding = false
 		_ = c.ti.Enable()
 	}
-	if st.HasSurrounding {
-		text, cur, anc := ClampSurroundingText(st.Surrounding, st.CursorByte, st.AnchorByte)
-		_ = c.ti.SetSurroundingText(text, int32(cur), int32(anc))
+	if hasClamped {
+		c.sentSurrounding = true
+		_ = c.ti.SetSurroundingText(clampedText, int32(clampedCur), int32(clampedAnc))
+		_ = c.ti.SetTextChangeCause(st.ChangeCause)
+	} else if st.ChangeCause != 0 {
+		_ = c.ti.SetTextChangeCause(st.ChangeCause)
 	}
 	_ = c.ti.SetContentType(st.ContentHint, st.ContentPurpose)
 	_ = c.ti.SetCursorRectangle(st.CursorX, st.CursorY, max(st.CursorW, 1), max(st.CursorH, 1))
-	_ = c.ti.Commit()
-	if c.conn != nil {
-		_ = c.conn.Flush()
-	}
+	c.commit()
 }
 
-// ClampSurroundingText truncates text to at most MaxSurroundingBytes (4000) bytes
-// centered on cursorByte without splitting UTF-8 code points, returning the
-// clamped substring and adjusted byte offsets.
-func ClampSurroundingText(text string, cursorByte, anchorByte int) (string, int, int) {
+// ClampSurroundingText fits text (including both cursorByte and anchorByte)
+// into at most MaxSurroundingBytes (4000) UTF-8 bytes without splitting code
+// points. Returns ok=false if the selection span between cursorByte and
+// anchorByte itself exceeds MaxSurroundingBytes (so callers should omit
+// set_surrounding_text rather than advertising a truncated selection).
+func ClampSurroundingText(text string, cursorByte, anchorByte int) (string, int, int, bool) {
+	cur := min(max(cursorByte, 0), len(text))
+	anc := min(max(anchorByte, 0), len(text))
 	if len(text) <= MaxSurroundingBytes {
-		return text, min(max(cursorByte, 0), len(text)), min(max(anchorByte, 0), len(text))
+		return text, cur, anc, true
 	}
-	center := min(max(cursorByte, 0), len(text))
-	start := max(center-MaxSurroundingBytes/2, 0)
+	lo, hi := min(cur, anc), max(cur, anc)
+	if hi-lo > MaxSurroundingBytes {
+		return "", 0, 0, false
+	}
+	mid := lo + (hi-lo)/2
+	start := max(mid-MaxSurroundingBytes/2, 0)
 	end := min(start+MaxSurroundingBytes, len(text))
-	for start < len(text) && !utf8.RuneStart(text[start]) {
+	start = max(end-MaxSurroundingBytes, 0)
+	if start > lo {
+		start = lo
+		end = min(start+MaxSurroundingBytes, len(text))
+	}
+	if end < hi {
+		end = hi
+		start = max(end-MaxSurroundingBytes, 0)
+	}
+	for start < lo && !utf8.RuneStart(text[start]) {
 		start++
 	}
-	for end > start && end < len(text) && !utf8.RuneStart(text[end]) {
+	for end > hi && end < len(text) && !utf8.RuneStart(text[end]) {
 		end--
 	}
-	text = text[start:end]
-	return text, min(max(cursorByte-start, 0), len(text)), min(max(anchorByte-start, 0), len(text))
+	if start > lo || end < hi || end-start > MaxSurroundingBytes {
+		return "", 0, 0, false
+	}
+	return text[start:end], cur - start, anc - start, true
 }

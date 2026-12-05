@@ -493,10 +493,16 @@ func (c *Conn) DestroyProxy(obj wlx.Object) {
 // bytes into the inbound buffer without dispatching callbacks) to avoid
 // bidirectional Wayland socket deadlocks.
 func (c *Conn) Flush() error {
-	return c.flush(true)
+	return c.flush(false, true)
 }
 
-func (c *Conn) flush(nonBlockWhenPrepared bool) error {
+// TryFlush attempts a non-blocking flush of queued outbound bytes and FDs,
+// returning unix.EAGAIN immediately if the socket write buffer is full.
+func (c *Conn) TryFlush() error {
+	return c.flush(true, true)
+}
+
+func (c *Conn) flush(alwaysNonBlock, nonBlockWhenPrepared bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -539,7 +545,7 @@ func (c *Conn) flush(nonBlockWhenPrepared bool) error {
 				continue
 			}
 			if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK) {
-				if nonBlockWhenPrepared && c.readPrepared > 0 {
+				if alwaysNonBlock || (nonBlockWhenPrepared && c.readPrepared > 0) {
 					return unix.EAGAIN
 				}
 				fd, closeFD := c.fd, c.closeFD
@@ -1002,7 +1008,7 @@ func (c *Conn) Roundtrip() error {
 }
 
 func (c *Conn) waitRoundtrip(w *roundtripWaiter) error {
-	if err := c.flush(false); err != nil {
+	if err := c.flush(false, false); err != nil {
 		// If Flush hit EPIPE/ECONNRESET after the compositor queued wl_display.error,
 		// surface the decoded ProtocolError instead of a generic write error.
 		if derr := c.DispatchPending(); derr != nil {

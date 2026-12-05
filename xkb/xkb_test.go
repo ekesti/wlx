@@ -3,6 +3,7 @@
 package xkb_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ekesti/wlx/xkb"
@@ -90,5 +91,14 @@ func TestXKBKeymapTranslateAndModifiers(t *testing.T) {
 	}
 	if txt := st.UTF8(2); txt != "!" {
 		t.Fatalf("Shift+1 UTF8 = %q, want %q", txt, "!")
+	}
+
+	// Verify multi-symbol UTF-8 outputs exceeding the 32-byte stack buffer (9 emojis = 36 bytes).
+	longKM := strings.Replace(minimalKeymap, "[ a, A ]", "[ { U1F600, U1F600, U1F600, U1F600, U1F600, U1F600, U1F600, U1F600, U1F600 }, A ]", 1)
+	st.SetKeymap([]byte(longKM))
+	st.UpdateModifiers(0, 0, 0, 0)
+	wantEmoji := strings.Repeat("😀", 9)
+	if got := st.UTF8(30); got != wantEmoji {
+		t.Fatalf("long UTF8(30) = %q (len=%d), want %q (len=%d)", got, len(got), wantEmoji, len(wantEmoji))
 	}
 }

@@ -15,7 +15,7 @@ func TestOutputInfoGeometryScaleRotationAndInternal(t *testing.T) {
 		Label:      "Built-in",
 		Width:      1920,
 		Height:     1080,
-		Transform:  1, // 90 deg rotation -> physical 1080x1920
+		Transform:  1, // 90 deg CCW -> 270 deg CW; physical 1080x1920
 		LogicalX:   0,
 		LogicalY:   0,
 		LogicalW:   720,
@@ -23,8 +23,11 @@ func TestOutputInfoGeometryScaleRotationAndInternal(t *testing.T) {
 		HasLogical: true,
 		Scale:      2,
 	}
-	if rot := info.RotationDegrees(); rot != 90 {
-		t.Fatalf("RotationDegrees = %d, want 90", rot)
+	if rot := info.RotationDegrees(); rot != 270 {
+		t.Fatalf("RotationDegrees(transform_90) = %d, want 270", rot)
+	}
+	if rot := (&output.Info{Transform: 3}).RotationDegrees(); rot != 90 {
+		t.Fatalf("RotationDegrees(transform_270) = %d, want 90", rot)
 	}
 	if !info.IsInternal() {
 		t.Fatal("eDP-1 should be internal")

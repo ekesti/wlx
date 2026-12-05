@@ -71,9 +71,10 @@ func (o *Offer) Action() uint32 {
 	return o.action
 }
 
-// Read requests mime from the offer over a Unix pipe and reads until EOF or timeout.
-// If timeout <= 0, a 2-second read deadline is used.
-func (o *Offer) Read(mime string, timeout time.Duration) ([]byte, error) {
+// StartReceive sends a Wayland receive request for mime over a Unix pipe,
+// flushes the request, closes the write end, and returns the read end for
+// synchronous or off-thread reading without blocking the dispatch goroutine.
+func (o *Offer) StartReceive(mime string) (*os.File, error) {
 	if o == nil || o.id == 0 {
 		return nil, wlx.ErrUnsupported
 	}
@@ -98,10 +99,29 @@ func (o *Offer) Read(mime string, timeout time.Duration) ([]byte, error) {
 		return nil, rerr
 	}
 	if o.conn != nil {
-		_ = o.conn.Flush()
+		_ = o.conn.TryFlush()
 	}
 	_ = w.Close()
+	return r, nil
+}
 
+// Read requests mime from the offer over a Unix pipe and reads until EOF or timeout.
+// If timeout <= 0, a 2-second read deadline is used.
+// Callers reading from their own process's clipboard source on the dispatch
+// goroutine should either short-circuit locally or use StartReceive off-thread.
+func (o *Offer) Read(mime string, timeout time.Duration) ([]byte, error) {
+	r, err := o.StartReceive(mime)
+	if err != nil {
+		return nil, err
+	}
+	// Ensure the receive request actually reached the compositor before blocking
+	// on the pipe read (StartReceive uses non-blocking TryFlush for async callers).
+	if o.conn != nil {
+		if err := o.conn.Flush(); err != nil {
+			_ = r.Close()
+			return nil, err
+		}
+	}
 	if timeout <= 0 {
 		timeout = defaultReadTimeout
 	}
@@ -186,12 +206,17 @@ func (s *DragSource) Destroy() {
 
 // Handler receives clipboard selection and incoming drag-and-drop callbacks.
 // Every callback is optional.
+//
+// When DnDDrop is invoked, ownership of the dropped offer transfers to the
+// handler (detached from hover tracking) so synchronous or asynchronous drop
+// transfers and ask-action negotiation remain valid until the caller calls
+// offer.Destroy().
 type Handler struct {
 	OnSelection func(offer *Offer)
 	DnDEnter    func(serial uint32, surface core.Surface, x, y float64, offer *Offer)
 	DnDMotion   func(time uint32, x, y float64)
 	DnDLeave    func()
-	DnDDrop     func()
+	DnDDrop     func(offer *Offer)
 }
 
 // Device manages clipboard selection (preferring ext_data_control_v1, then
@@ -200,6 +225,7 @@ type Device struct {
 	conn    wlx.Transport
 	handler Handler
 	seat    core.Seat
+	closed  bool
 
 	dataDeviceMgr core.DataDeviceManager
 	dataDevice    core.DataDevice
@@ -208,14 +234,14 @@ type Device struct {
 	wlrMgr        wlr.DataControlManagerV1
 	wlrDev        wlr.DataControlDeviceV1
 
-	offers       map[uint32]*Offer
-	selection    *Offer
-	dndOffer     *Offer
-	ownedWL      core.DataSource
-	ownedExt     wp.DataControlSourceV1
-	ownedWlr     wlr.DataControlSourceV1
-	ownedData    map[string][]byte
-	ownedOnCanel func()
+	offers        map[uint32]*Offer
+	selection     *Offer
+	dndOffer      *Offer
+	ownedWL       core.DataSource
+	ownedExt      wp.DataControlSourceV1
+	ownedWlr      wlr.DataControlSourceV1
+	ownedData     map[string][]byte
+	ownedOnCancel func()
 }
 
 // New creates a unified clipboard/DnD Device attached to conn.
@@ -231,6 +257,9 @@ func New(conn wlx.Transport, handler Handler) *Device {
 // zwlr_data_control_manager_v1 from wl_registry.global.
 // Returns true if the global was handled.
 func (d *Device) HandleGlobal(reg core.Registry, name uint32, iface string, ver uint32) bool {
+	if d.closed {
+		return false
+	}
 	switch iface {
 	case core.DataDeviceManagerInterface.Name:
 		if !d.dataDeviceMgr.IsZero() {
@@ -245,7 +274,7 @@ func (d *Device) HandleGlobal(reg core.Registry, name uint32, iface string, ver 
 		return true
 
 	case wp.DataControlManagerV1Interface.Name:
-		if !d.extMgr.IsZero() || !d.wlrMgr.IsZero() {
+		if !d.extMgr.IsZero() {
 			return true
 		}
 		obj, err := reg.Bind(name, &wp.DataControlManagerV1Interface, 1)
@@ -275,7 +304,7 @@ func (d *Device) HandleGlobal(reg core.Registry, name uint32, iface string, ver 
 
 // BindSeat attaches a bound wl_seat and creates data devices for any already-bound managers.
 func (d *Device) BindSeat(seat core.Seat) {
-	if seat.IsZero() {
+	if d.closed || seat.IsZero() {
 		return
 	}
 	d.seat = seat
@@ -284,47 +313,55 @@ func (d *Device) BindSeat(seat core.Seat) {
 }
 
 // HasDataDevice reports whether core wl_data_device is active (required for DnD).
-func (d *Device) HasDataDevice() bool { return !d.dataDevice.IsZero() }
+func (d *Device) HasDataDevice() bool { return d != nil && !d.dataDevice.IsZero() }
 
 // HasDataControl reports whether ext_data_control_v1 or zwlr_data_control_v1 is active.
-func (d *Device) HasDataControl() bool { return !d.extDev.IsZero() || !d.wlrDev.IsZero() }
+func (d *Device) HasDataControl() bool {
+	return d != nil && (!d.extDev.IsZero() || !d.wlrDev.IsZero())
+}
 
 // Selection returns the current incoming clipboard Offer, or nil.
-func (d *Device) Selection() *Offer { return d.selection }
+func (d *Device) Selection() *Offer {
+	if d == nil {
+		return nil
+	}
+	return d.selection
+}
 
 // OwnsSelection reports whether this Device currently owns an active clipboard source.
 func (d *Device) OwnsSelection() bool {
-	return !d.ownedExt.IsZero() || !d.ownedWlr.IsZero() || !d.ownedWL.IsZero()
+	return d != nil && (!d.ownedExt.IsZero() || !d.ownedWlr.IsZero() || !d.ownedWL.IsZero())
 }
 
 // SetSelection takes clipboard ownership, advertising and asynchronously serving mimes.
 // onCancelled is called when another client replaces the selection or ClearSelection/Close runs.
+// If any Wayland request fails, the previous selection ownership is preserved intact.
 func (d *Device) SetSelection(mimes map[string][]byte, serial uint32, onCancelled func()) error {
+	if d == nil || d.closed {
+		return wlx.ErrDestroyed
+	}
 	useExt := !d.extMgr.IsZero() && !d.extDev.IsZero()
 	useWlr := !useExt && !d.wlrMgr.IsZero() && !d.wlrDev.IsZero()
 	if !useExt && !useWlr && (d.dataDeviceMgr.IsZero() || d.dataDevice.IsZero()) {
 		return wlx.ErrUnsupported
 	}
 
-	d.releaseOwned()
-	d.ownedData = mimes
-	d.ownedOnCanel = onCancelled
-
+	var prevCancel func()
 	switch {
 	case useExt:
 		src, err := d.extMgr.CreateDataSource()
 		if err != nil {
-			d.ownedData = nil
-			d.ownedOnCanel = nil
 			return err
 		}
-		d.ownedExt = src
 		for m := range mimes {
-			_ = src.Offer(m)
+			if err := src.Offer(m); err != nil {
+				_ = src.Destroy()
+				return err
+			}
 		}
 		src.SetListener(wp.DataControlSourceV1Listener{
 			Send: func(mime string, fd int) {
-				serveFD(d.ownedData[mime], fd)
+				serveFD(mimes[mime], fd)
 			},
 			Cancelled: func() {
 				if d.ownedExt.ID() == src.ID() {
@@ -332,22 +369,27 @@ func (d *Device) SetSelection(mimes map[string][]byte, serial uint32, onCancelle
 				}
 			},
 		})
-		_ = d.extDev.SetSelection(src)
+		if err := d.extDev.SetSelection(src); err != nil {
+			_ = src.Destroy()
+			return err
+		}
+		prevCancel = d.clearOwnedProxies()
+		d.ownedExt = src
 
 	case useWlr:
 		src, err := d.wlrMgr.CreateDataSource()
 		if err != nil {
-			d.ownedData = nil
-			d.ownedOnCanel = nil
 			return err
 		}
-		d.ownedWlr = src
 		for m := range mimes {
-			_ = src.Offer(m)
+			if err := src.Offer(m); err != nil {
+				_ = src.Destroy()
+				return err
+			}
 		}
 		src.SetListener(wlr.DataControlSourceV1Listener{
 			Send: func(mime string, fd int) {
-				serveFD(d.ownedData[mime], fd)
+				serveFD(mimes[mime], fd)
 			},
 			Cancelled: func() {
 				if d.ownedWlr.ID() == src.ID() {
@@ -355,22 +397,27 @@ func (d *Device) SetSelection(mimes map[string][]byte, serial uint32, onCancelle
 				}
 			},
 		})
-		_ = d.wlrDev.SetSelection(src)
+		if err := d.wlrDev.SetSelection(src); err != nil {
+			_ = src.Destroy()
+			return err
+		}
+		prevCancel = d.clearOwnedProxies()
+		d.ownedWlr = src
 
 	default:
 		src, err := d.dataDeviceMgr.CreateDataSource()
 		if err != nil {
-			d.ownedData = nil
-			d.ownedOnCanel = nil
 			return err
 		}
-		d.ownedWL = src
 		for m := range mimes {
-			_ = src.Offer(m)
+			if err := src.Offer(m); err != nil {
+				_ = src.Destroy()
+				return err
+			}
 		}
 		src.SetListener(core.DataSourceListener{
 			Send: func(mime string, fd int) {
-				serveFD(d.ownedData[mime], fd)
+				serveFD(mimes[mime], fd)
 			},
 			Cancelled: func() {
 				if d.ownedWL.ID() == src.ID() {
@@ -378,17 +425,32 @@ func (d *Device) SetSelection(mimes map[string][]byte, serial uint32, onCancelle
 				}
 			},
 		})
-		_ = d.dataDevice.SetSelection(src, serial)
+		if err := d.dataDevice.SetSelection(src, serial); err != nil {
+			_ = src.Destroy()
+			return err
+		}
+		prevCancel = d.clearOwnedProxies()
+		d.ownedWL = src
 	}
 
+	// Install new ownership before invoking the previous owner's cancellation
+	// callback so a reentrant SetSelection inside prevCancel supersedes cleanly.
+	d.ownedData = mimes
+	d.ownedOnCancel = onCancelled
 	if d.conn != nil {
-		_ = d.conn.Flush()
+		_ = d.conn.TryFlush()
+	}
+	if prevCancel != nil {
+		prevCancel()
 	}
 	return nil
 }
 
 // ClearSelection releases any owned clipboard source and clears the selection.
 func (d *Device) ClearSelection(serial uint32) {
+	if d == nil || d.closed {
+		return
+	}
 	d.releaseOwned()
 	if d.selection != nil {
 		delete(d.offers, d.selection.id)
@@ -406,14 +468,14 @@ func (d *Device) ClearSelection(serial uint32) {
 		return
 	}
 	if d.conn != nil {
-		_ = d.conn.Flush()
+		_ = d.conn.TryFlush()
 	}
 }
 
 // StartDrag creates a wl_data_source serving mimes and initiates wl_data_device.start_drag.
 // The caller retains ownership of the returned DragSource and should call Destroy when finished.
 func (d *Device) StartDrag(origin, icon core.Surface, mimes map[string][]byte, actions, serial uint32, h DragSourceHandler) (*DragSource, error) {
-	if origin.IsZero() || d.dataDeviceMgr.IsZero() || d.dataDevice.IsZero() {
+	if d == nil || d.closed || origin.IsZero() || d.dataDeviceMgr.IsZero() || d.dataDevice.IsZero() {
 		return nil, wlx.ErrUnsupported
 	}
 	src, err := d.dataDeviceMgr.CreateDataSource()
@@ -421,10 +483,16 @@ func (d *Device) StartDrag(origin, icon core.Surface, mimes map[string][]byte, a
 		return nil, err
 	}
 	for m := range mimes {
-		_ = src.Offer(m)
+		if err := src.Offer(m); err != nil {
+			_ = src.Destroy()
+			return nil, err
+		}
 	}
 	if src.Version() >= 3 && actions != 0 {
-		_ = src.SetActions(actions)
+		if err := src.SetActions(actions); err != nil {
+			_ = src.Destroy()
+			return nil, err
+		}
 	}
 	src.SetListener(core.DataSourceListener{
 		Send: func(mime string, fd int) {
@@ -453,10 +521,10 @@ func (d *Device) StartDrag(origin, icon core.Surface, mimes map[string][]byte, a
 	return &DragSource{src: src}, nil
 }
 
-// ReleaseDnDOffer destroys the currently tracked incoming DnD offer (if it is not
-// also the active clipboard selection) and clears DnD offer state.
+// ReleaseDnDOffer destroys the currently tracked incoming hover DnD offer (if it
+// is not also the active clipboard selection) and clears hover DnD offer state.
 func (d *Device) ReleaseDnDOffer() {
-	if d.dndOffer == nil {
+	if d == nil || d.dndOffer == nil {
 		return
 	}
 	if d.selection == nil || d.selection.id != d.dndOffer.id {
@@ -466,8 +534,13 @@ func (d *Device) ReleaseDnDOffer() {
 	d.dndOffer = nil
 }
 
-// Close destroys all tracked offers and any owned clipboard source.
+// Close destroys all tracked offers, owned clipboard sources, and bound data
+// device proxies, stopping further event delivery.
 func (d *Device) Close() {
+	if d == nil || d.closed {
+		return
+	}
+	d.closed = true
 	d.ReleaseDnDOffer()
 	d.selection = nil
 	for id, off := range d.offers {
@@ -475,9 +548,34 @@ func (d *Device) Close() {
 		off.Destroy()
 	}
 	d.releaseOwned()
+	if !d.extDev.IsZero() {
+		_ = d.extDev.Destroy()
+		d.extDev = wp.DataControlDeviceV1{}
+	}
+	if !d.wlrDev.IsZero() {
+		_ = d.wlrDev.Destroy()
+		d.wlrDev = wlr.DataControlDeviceV1{}
+	}
+	if !d.dataDevice.IsZero() {
+		if d.dataDevice.Version() >= 2 {
+			_ = d.dataDevice.Release()
+		} else {
+			d.dataDevice.DestroyProxy()
+		}
+		d.dataDevice = core.DataDevice{}
+	}
+	if !d.extMgr.IsZero() {
+		_ = d.extMgr.Destroy()
+		d.extMgr = wp.DataControlManagerV1{}
+	}
+	if !d.wlrMgr.IsZero() {
+		_ = d.wlrMgr.Destroy()
+		d.wlrMgr = wlr.DataControlManagerV1{}
+	}
+	d.dataDeviceMgr = core.DataDeviceManager{}
 }
 
-func (d *Device) releaseOwned() {
+func (d *Device) clearOwnedProxies() func() {
 	if !d.ownedExt.IsZero() {
 		_ = d.ownedExt.Destroy()
 		d.ownedExt = wp.DataControlSourceV1{}
@@ -491,14 +589,19 @@ func (d *Device) releaseOwned() {
 		d.ownedWL = core.DataSource{}
 	}
 	d.ownedData = nil
-	if fn := d.ownedOnCanel; fn != nil {
-		d.ownedOnCanel = nil
+	fn := d.ownedOnCancel
+	d.ownedOnCancel = nil
+	return fn
+}
+
+func (d *Device) releaseOwned() {
+	if fn := d.clearOwnedProxies(); fn != nil {
 		fn()
 	}
 }
 
 func (d *Device) initDataDevice() {
-	if d.dataDeviceMgr.IsZero() || d.seat.IsZero() || !d.dataDevice.IsZero() {
+	if d.closed || d.dataDeviceMgr.IsZero() || d.seat.IsZero() || !d.dataDevice.IsZero() {
 		return
 	}
 	dev, err := d.dataDeviceMgr.GetDataDevice(d.seat)
@@ -509,6 +612,9 @@ func (d *Device) initDataDevice() {
 	dev.SetListener(core.DataDeviceListener{
 		DataOffer: d.registerWLOffer,
 		Enter: func(serial uint32, surf core.Surface, x, y wlx.Fixed, offer core.DataOffer) {
+			if d.closed {
+				return
+			}
 			d.ReleaseDnDOffer()
 			d.dndOffer = d.offers[offer.ID()]
 			if d.handler.DnDEnter != nil {
@@ -516,23 +622,41 @@ func (d *Device) initDataDevice() {
 			}
 		},
 		Leave: func() {
+			if d.closed {
+				return
+			}
 			if d.handler.DnDLeave != nil {
 				d.handler.DnDLeave()
 			}
 			d.ReleaseDnDOffer()
 		},
 		Motion: func(ms uint32, x, y wlx.Fixed) {
+			if d.closed {
+				return
+			}
 			if d.handler.DnDMotion != nil {
 				d.handler.DnDMotion(ms, x.Float64(), y.Float64())
 			}
 		},
 		Drop: func() {
-			if d.handler.DnDDrop != nil {
-				d.handler.DnDDrop()
+			if d.closed {
+				return
 			}
-			d.ReleaseDnDOffer()
+			off := d.dndOffer
+			d.dndOffer = nil
+			if off != nil && (d.selection == nil || d.selection.id != off.id) {
+				delete(d.offers, off.id)
+			}
+			if d.handler.DnDDrop != nil {
+				d.handler.DnDDrop(off)
+			} else if off != nil {
+				off.Destroy()
+			}
 		},
 		Selection: func(offer core.DataOffer) {
+			if d.closed {
+				return
+			}
 			id := offer.ID()
 			if d.HasDataControl() {
 				// Prefer data-control device for selection tracking (works unfocused),
@@ -546,10 +670,21 @@ func (d *Device) initDataDevice() {
 }
 
 func (d *Device) initDataControl() {
-	if d.seat.IsZero() || d.HasDataControl() {
+	if d.closed || d.seat.IsZero() {
 		return
 	}
 	if !d.extMgr.IsZero() {
+		if !d.extDev.IsZero() {
+			return
+		}
+		// Upgrade from zwlr_data_control_v1 if it was bound before ext arrived.
+		if !d.wlrDev.IsZero() {
+			if !d.ownedWlr.IsZero() {
+				return
+			}
+			_ = d.wlrDev.Destroy()
+			d.wlrDev = wlr.DataControlDeviceV1{}
+		}
 		dev, err := d.extMgr.GetDataDevice(d.seat)
 		if err != nil {
 			return
@@ -558,7 +693,9 @@ func (d *Device) initDataControl() {
 		dev.SetListener(wp.DataControlDeviceV1Listener{
 			DataOffer: d.registerExtOffer,
 			Selection: func(offer wp.DataControlOfferV1) {
-				d.setSelection(offer.ID())
+				if !d.closed {
+					d.setSelection(offer.ID())
+				}
 			},
 			Finished: func() {
 				_ = d.extDev.Destroy()
@@ -570,7 +707,7 @@ func (d *Device) initDataControl() {
 		})
 		return
 	}
-	if !d.wlrMgr.IsZero() {
+	if !d.wlrMgr.IsZero() && d.wlrDev.IsZero() {
 		dev, err := d.wlrMgr.GetDataDevice(d.seat)
 		if err != nil {
 			return
@@ -579,7 +716,9 @@ func (d *Device) initDataControl() {
 		dev.SetListener(wlr.DataControlDeviceV1Listener{
 			DataOffer: d.registerWlrOffer,
 			Selection: func(offer wlr.DataControlOfferV1) {
-				d.setSelection(offer.ID())
+				if !d.closed {
+					d.setSelection(offer.ID())
+				}
 			},
 			Finished: func() {
 				_ = d.wlrDev.Destroy()
@@ -593,7 +732,7 @@ func (d *Device) initDataControl() {
 }
 
 func (d *Device) registerWLOffer(o core.DataOffer) {
-	if o.IsZero() {
+	if d.closed || o.IsZero() {
 		return
 	}
 	off := &Offer{conn: d.conn, id: o.ID(), wl: o}
@@ -606,7 +745,7 @@ func (d *Device) registerWLOffer(o core.DataOffer) {
 }
 
 func (d *Device) registerExtOffer(o wp.DataControlOfferV1) {
-	if o.IsZero() {
+	if d.closed || o.IsZero() {
 		return
 	}
 	off := &Offer{conn: d.conn, id: o.ID(), ext: o}
@@ -617,7 +756,7 @@ func (d *Device) registerExtOffer(o wp.DataControlOfferV1) {
 }
 
 func (d *Device) registerWlrOffer(o wlr.DataControlOfferV1) {
-	if o.IsZero() {
+	if d.closed || o.IsZero() {
 		return
 	}
 	off := &Offer{conn: d.conn, id: o.ID(), wlr: o}
@@ -654,10 +793,8 @@ func (d *Device) dropOffer(id uint32) {
 	off.Destroy()
 }
 
-// WriteAllFD writes payload to fd, handling EINTR and non-blocking EAGAIN via POLLOUT
-// with a 2-second write stall timeout so large clipboard payloads (>64KB pipe buffer)
-// transfer cleanly without truncating or blocking forever on a dead reader.
-func WriteAllFD(fd int, payload []byte) {
+func writeAllFD(fd int, payload []byte) {
+	_ = unix.SetNonblock(fd, true)
 	for len(payload) > 0 {
 		n, err := unix.Write(fd, payload)
 		if n > 0 {
@@ -685,7 +822,7 @@ func WriteAllFD(fd int, payload []byte) {
 
 func serveFD(payload []byte, fd int) {
 	go func() {
-		WriteAllFD(fd, payload)
+		writeAllFD(fd, payload)
 		_ = unix.Close(fd)
 	}()
 }
