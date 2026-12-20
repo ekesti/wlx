@@ -1,0 +1,77 @@
+{
+  "about": "wlx pure-Go wire backend vs sys (libwayland-client via purego + c0) measured with go test -bench=. -benchmem on Linux amd64.",
+  "run": {
+    "id": "wlx-wire-vs-sys",
+    "scenario": "wire vs sys hot paths",
+    "host": {
+      "cpu": "AMD Ryzen 7 PRO 8840HS",
+      "os": "Linux amd64 · Go 1.27.3 (CGO_ENABLED=0)"
+    },
+    "framework_versions": {
+      "wire": {
+        "source": "pure Go Unix socket + SCM_RIGHTS",
+        "version": "ekesti.dev/wlx"
+      },
+      "sys": {
+        "source": "libwayland-client.so via purego + c0",
+        "version": "ekesti.dev/wlx"
+      }
+    }
+  },
+  "frameworks": [
+    "wire",
+    "sys"
+  ],
+  "metrics": [
+    {
+      "id": "marshal_scalar",
+      "label": "Scalar marshal + flush",
+      "short": "Scalar marshal",
+      "unit": "ns/op",
+      "better": "lower",
+      "group": "Marshaling and Dispatch",
+      "note": "0 allocs/op on both backends"
+    },
+    {
+      "id": "marshal_string",
+      "label": "String marshal + flush",
+      "short": "String marshal",
+      "unit": "ns/op",
+      "better": "lower",
+      "group": "Marshaling and Dispatch",
+      "note": "0 allocs/op on both backends"
+    },
+    {
+      "id": "dispatch_scalar",
+      "label": "Scalar event dispatch",
+      "short": "Scalar dispatch",
+      "unit": "ns/op",
+      "better": "lower",
+      "group": "Marshaling and Dispatch",
+      "note": "0 allocs/op on both backends"
+    },
+    {
+      "id": "dispatch_string",
+      "label": "String event dispatch",
+      "short": "String dispatch",
+      "unit": "ns/op",
+      "better": "lower",
+      "group": "Marshaling and Dispatch",
+      "note": "24 B/op, 1 alloc/op on both"
+    }
+  ],
+  "sizes": {
+    "default": {
+      "rows": 4,
+      "label": "hot-path microbenchmarks",
+      "short": "Linux amd64",
+      "tab": "Linux amd64",
+      "values": {
+        "marshal_scalar": [123, 344],
+        "marshal_string": [112, 313],
+        "dispatch_scalar": [95, 226],
+        "dispatch_string": [107, 266]
+      }
+    }
+  }
+}
