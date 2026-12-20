@@ -4,8 +4,8 @@
 package wp
 
 import (
-	"github.com/ekesti/wlx"
-	"github.com/ekesti/wlx/proto/core"
+	"ekesti.dev/wlx"
+	"ekesti.dev/wlx/proto/core"
 )
 
 var ViewporterInterface = wlx.InterfaceDesc{

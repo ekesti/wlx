@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ekesti/wlx/dmabuf"
+	"ekesti.dev/wlx/dmabuf"
 	"golang.org/x/sys/unix"
 )
 

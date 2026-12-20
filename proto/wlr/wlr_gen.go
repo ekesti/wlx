@@ -4,9 +4,9 @@
 package wlr
 
 import (
-	"github.com/ekesti/wlx"
-	"github.com/ekesti/wlx/proto/core"
-	"github.com/ekesti/wlx/proto/xdg"
+	"ekesti.dev/wlx"
+	"ekesti.dev/wlx/proto/core"
+	"ekesti.dev/wlx/proto/xdg"
 )
 
 var LayerShellV1Interface = wlx.InterfaceDesc{

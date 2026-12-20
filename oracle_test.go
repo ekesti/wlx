@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ekesti/wlx"
-	"github.com/ekesti/wlx/proto/core"
-	"github.com/ekesti/wlx/proto/wp"
-	"github.com/ekesti/wlx/proto/xdg"
-	"github.com/ekesti/wlx/sys"
-	"github.com/ekesti/wlx/wire"
+	"ekesti.dev/wlx"
+	"ekesti.dev/wlx/proto/core"
+	"ekesti.dev/wlx/proto/wp"
+	"ekesti.dev/wlx/proto/xdg"
+	"ekesti.dev/wlx/sys"
+	"ekesti.dev/wlx/wire"
 	"golang.org/x/sys/unix"
 )
 

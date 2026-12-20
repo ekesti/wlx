@@ -12,7 +12,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/ekesti/wlx"
+	"ekesti.dev/wlx"
 	"golang.org/x/sys/unix"
 )
 

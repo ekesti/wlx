@@ -7,8 +7,8 @@ import (
 	"sync"
 	"unsafe"
 
+	"ekesti.dev/wlx"
 	"github.com/ebitengine/purego"
-	"github.com/ekesti/wlx"
 	"golang.org/x/sys/unix"
 )
 

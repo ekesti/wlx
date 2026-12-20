@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	"github.com/ekesti/wlx"
+	"ekesti.dev/wlx"
 	"golang.org/x/sys/unix"
 )
 

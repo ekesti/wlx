@@ -1,6 +1,6 @@
 //go:build linux && (amd64 || arm64)
 
-//go:generate go run github.com/ekesti/c0/cmd/c0 -targets linux/amd64,linux/arm64
+//go:generate go run ekesti.dev/c0/cmd/c0 -targets linux/amd64,linux/arm64
 
 package sys
 

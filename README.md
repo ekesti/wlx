@@ -1,7 +1,7 @@
 ### wlx
 
 [![CI](https://github.com/ekesti/wlx/actions/workflows/ci.yml/badge.svg)](https://github.com/ekesti/wlx/actions/workflows/ci.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/ekesti/wlx.svg)](https://pkg.go.dev/github.com/ekesti/wlx)
+[![Go Reference](https://pkg.go.dev/badge/ekesti.dev/wlx.svg)](https://pkg.go.dev/ekesti.dev/wlx)
 
 Dual-backend Wayland client protocol library and DMA-BUF presentation toolkit for Go (`CGO_ENABLED=0` on Linux `amd64` and `arm64`).
 
@@ -23,7 +23,7 @@ Go Wayland clients typically hit a trade-off between two approaches:
 #### Quick Start
 
 ```sh
-go get github.com/ekesti/wlx
+go get ekesti.dev/wlx
 ```
 
 Import one or both transport backends (or call `wire.Connect` / `sys.Connect` directly):
@@ -35,10 +35,10 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/ekesti/wlx"
-	"github.com/ekesti/wlx/proto/core"
-	_ "github.com/ekesti/wlx/sys"
-	_ "github.com/ekesti/wlx/wire"
+	"ekesti.dev/wlx"
+	"ekesti.dev/wlx/proto/core"
+	_ "ekesti.dev/wlx/sys"
+	_ "ekesti.dev/wlx/wire"
 )
 
 func main() {
@@ -112,14 +112,14 @@ For a complete zero-`libwayland` GPU rendering and explicit-sync presentation lo
 `cmd/wlx-gen` generates typed Go protocol wrappers and shared `wlx.InterfaceDesc` tables from standard Wayland XML files (verified against upstream `wayland-scanner` signatures in [`proto/scanner_oracle_test.go`](proto/scanner_oracle_test.go)):
 
 ```sh
-go install github.com/ekesti/wlx/cmd/wlx-gen@latest
+go install ekesti.dev/wlx/cmd/wlx-gen@latest
 
 wlx-gen \
   -xml path/to/my-protocol.xml \
   -pkg myproto \
   -out myproto_gen.go \
   -strip zmy_,my_ \
-  -dep github.com/ekesti/wlx/proto/core:wl_:/usr/share/wayland/wayland.xml
+  -dep ekesti.dev/wlx/proto/core:wl_:/usr/share/wayland/wayland.xml
 ```
 
 #### Performance

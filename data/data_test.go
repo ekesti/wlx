@@ -8,11 +8,11 @@ import (
 	"io"
 	"testing"
 
-	"github.com/ekesti/wlx/data"
-	"github.com/ekesti/wlx/proto/core"
-	"github.com/ekesti/wlx/proto/wlr"
-	"github.com/ekesti/wlx/proto/wp"
-	"github.com/ekesti/wlx/wire"
+	"ekesti.dev/wlx/data"
+	"ekesti.dev/wlx/proto/core"
+	"ekesti.dev/wlx/proto/wlr"
+	"ekesti.dev/wlx/proto/wp"
+	"ekesti.dev/wlx/wire"
 	"golang.org/x/sys/unix"
 )
 

@@ -8,10 +8,10 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/ekesti/wlx/ime"
-	"github.com/ekesti/wlx/proto/core"
-	"github.com/ekesti/wlx/proto/zwp"
-	"github.com/ekesti/wlx/wire"
+	"ekesti.dev/wlx/ime"
+	"ekesti.dev/wlx/proto/core"
+	"ekesti.dev/wlx/proto/zwp"
+	"ekesti.dev/wlx/wire"
 	"golang.org/x/sys/unix"
 )
 

@@ -4,8 +4,8 @@
 package xdg
 
 import (
-	"github.com/ekesti/wlx"
-	"github.com/ekesti/wlx/proto/core"
+	"ekesti.dev/wlx"
+	"ekesti.dev/wlx/proto/core"
 )
 
 var WmBaseInterface = wlx.InterfaceDesc{

@@ -12,8 +12,8 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/ekesti/wlx"
-	"github.com/ekesti/wlx/proto/wp"
+	"ekesti.dev/wlx"
+	"ekesti.dev/wlx/proto/wp"
 	"golang.org/x/sys/unix"
 )
 

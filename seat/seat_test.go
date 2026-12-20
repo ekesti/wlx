@@ -6,10 +6,10 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"github.com/ekesti/wlx"
-	"github.com/ekesti/wlx/proto/core"
-	"github.com/ekesti/wlx/seat"
-	"github.com/ekesti/wlx/wire"
+	"ekesti.dev/wlx"
+	"ekesti.dev/wlx/proto/core"
+	"ekesti.dev/wlx/seat"
+	"ekesti.dev/wlx/wire"
 	"golang.org/x/sys/unix"
 )
 

@@ -7,12 +7,12 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/ekesti/wlx"
-	"github.com/ekesti/wlx/proto/core"
-	"github.com/ekesti/wlx/proto/wlr"
-	"github.com/ekesti/wlx/proto/wp"
-	"github.com/ekesti/wlx/proto/xdg"
-	"github.com/ekesti/wlx/proto/zwp"
+	"ekesti.dev/wlx"
+	"ekesti.dev/wlx/proto/core"
+	"ekesti.dev/wlx/proto/wlr"
+	"ekesti.dev/wlx/proto/wp"
+	"ekesti.dev/wlx/proto/xdg"
+	"ekesti.dev/wlx/proto/zwp"
 )
 
 type scannedMsg struct {

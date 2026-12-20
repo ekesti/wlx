@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ekesti/wlx"
-	"github.com/ekesti/wlx/proto/core"
-	"github.com/ekesti/wlx/proto/wp"
+	"ekesti.dev/wlx"
+	"ekesti.dev/wlx/proto/core"
+	"ekesti.dev/wlx/proto/wp"
 	"golang.org/x/sys/unix"
 )
 

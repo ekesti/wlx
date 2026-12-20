@@ -4,8 +4,8 @@
 package zwp
 
 import (
-	"github.com/ekesti/wlx"
-	"github.com/ekesti/wlx/proto/core"
+	"ekesti.dev/wlx"
+	"ekesti.dev/wlx/proto/core"
 )
 
 var TextInputV3Interface = wlx.InterfaceDesc{

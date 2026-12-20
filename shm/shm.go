@@ -11,8 +11,8 @@ import (
 	"math"
 	"sync"
 
-	"github.com/ekesti/wlx"
-	"github.com/ekesti/wlx/proto/core"
+	"ekesti.dev/wlx"
+	"ekesti.dev/wlx/proto/core"
 	"golang.org/x/sys/unix"
 )
 

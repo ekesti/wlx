@@ -7,8 +7,8 @@ import (
 	"runtime"
 	"unsafe"
 
+	"ekesti.dev/wlx/dmabuf"
 	"github.com/ebitengine/purego"
-	"github.com/ekesti/wlx/dmabuf"
 	"golang.org/x/sys/unix"
 )
 

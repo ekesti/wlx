@@ -7,11 +7,11 @@ package globals
 import (
 	"fmt"
 
-	"github.com/ekesti/wlx"
-	"github.com/ekesti/wlx/proto/core"
-	"github.com/ekesti/wlx/proto/wlr"
-	"github.com/ekesti/wlx/proto/wp"
-	"github.com/ekesti/wlx/proto/xdg"
+	"ekesti.dev/wlx"
+	"ekesti.dev/wlx/proto/core"
+	"ekesti.dev/wlx/proto/wlr"
+	"ekesti.dev/wlx/proto/wp"
+	"ekesti.dev/wlx/proto/xdg"
 )
 
 // Handler claims matching wl_registry.global advertisements before Globals binds defaults.

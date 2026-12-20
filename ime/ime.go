@@ -8,9 +8,9 @@ package ime
 import (
 	"unicode/utf8"
 
-	"github.com/ekesti/wlx"
-	"github.com/ekesti/wlx/proto/core"
-	"github.com/ekesti/wlx/proto/zwp"
+	"ekesti.dev/wlx"
+	"ekesti.dev/wlx/proto/core"
+	"ekesti.dev/wlx/proto/zwp"
 )
 
 // MaxSurroundingBytes is the zwp_text_input_v3 protocol limit for surrounding text.

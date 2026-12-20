@@ -6,8 +6,8 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"github.com/ekesti/wlx/proto/xdg"
-	"github.com/ekesti/wlx/surface"
+	"ekesti.dev/wlx/proto/xdg"
+	"ekesti.dev/wlx/surface"
 )
 
 func TestDecodeToplevelStates(t *testing.T) {

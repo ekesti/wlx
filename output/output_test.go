@@ -5,7 +5,7 @@ package output_test
 import (
 	"testing"
 
-	"github.com/ekesti/wlx/output"
+	"ekesti.dev/wlx/output"
 )
 
 func TestOutputInfoGeometryScaleRotationAndInternal(t *testing.T) {

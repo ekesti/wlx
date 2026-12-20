@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ekesti/wlx/xkb"
+	"ekesti.dev/wlx/xkb"
 )
 
 const minimalKeymap = `xkb_keymap {

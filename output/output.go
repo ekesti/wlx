@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ekesti/wlx"
-	"github.com/ekesti/wlx/proto/core"
-	"github.com/ekesti/wlx/proto/xdg"
+	"ekesti.dev/wlx"
+	"ekesti.dev/wlx/proto/core"
+	"ekesti.dev/wlx/proto/xdg"
 )
 
 // Info holds the aggregated state of a bound wl_output and its optional zxdg_output_v1.

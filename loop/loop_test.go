@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ekesti/wlx"
-	"github.com/ekesti/wlx/loop"
-	"github.com/ekesti/wlx/proto/core"
-	"github.com/ekesti/wlx/wire"
+	"ekesti.dev/wlx"
+	"ekesti.dev/wlx/loop"
+	"ekesti.dev/wlx/proto/core"
+	"ekesti.dev/wlx/wire"
 	"golang.org/x/sys/unix"
 )
 

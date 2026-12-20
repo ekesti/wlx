@@ -6,12 +6,12 @@ import (
 	"os"
 	"testing"
 
-	"github.com/ekesti/wlx"
-	"github.com/ekesti/wlx/data"
-	"github.com/ekesti/wlx/globals"
-	"github.com/ekesti/wlx/output"
-	"github.com/ekesti/wlx/seat"
-	"github.com/ekesti/wlx/wire"
+	"ekesti.dev/wlx"
+	"ekesti.dev/wlx/data"
+	"ekesti.dev/wlx/globals"
+	"ekesti.dev/wlx/output"
+	"ekesti.dev/wlx/seat"
+	"ekesti.dev/wlx/wire"
 )
 
 var _ globals.RemoveHandler = (*output.Manager)(nil)

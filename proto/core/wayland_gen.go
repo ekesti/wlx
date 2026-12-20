@@ -4,7 +4,7 @@
 package core
 
 import (
-	"github.com/ekesti/wlx"
+	"ekesti.dev/wlx"
 )
 
 var DisplayInterface = wlx.InterfaceDesc{

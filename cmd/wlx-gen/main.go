@@ -182,7 +182,7 @@ func readXML(path string) (xmlProtocol, error) {
 
 func generate(pkgName string, isCore bool, strips []string, protos []xmlProtocol, ifaces []xmlInterface, refs map[string]ifaceRef) ([]byte, error) {
 	usedImports := map[string]bool{
-		"github.com/ekesti/wlx": true,
+		"ekesti.dev/wlx": true,
 	}
 	for _, iface := range ifaces {
 		for _, m := range append(append([]xmlMessage{}, iface.Requests...), iface.Events...) {
