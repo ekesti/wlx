@@ -6,7 +6,7 @@
 
 Dual-backend Wayland client protocol library and DMA-BUF presentation toolkit for Go (`CGO_ENABLED=0` on Linux `amd64` and `arm64`). Read the full documentation at [wlx.ekesti.dev](https://wlx.ekesti.dev).
 
-`wlx` speaks the Wayland protocol over two interchangeable backends behind one `wlx.Transport` interface: a pure-Go Unix socket wire backend (`wire`) with zero `libwayland-client.so` runtime dependency, and a no-`cgo` `libwayland-client.so` backend (`sys`) built on [`purego`](https://github.com/ebitengine/purego) and [`c0`](https://github.com/ekesti/c0) that exposes raw `wl_display*` and `wl_surface*` pointers for `VK_KHR_wayland_surface` and EGL WSI.
+`wlx` speaks the Wayland protocol over two interchangeable backends behind one `wlx.Transport` interface: a pure-Go Unix socket wire backend (`wire`) with zero `libwayland-client.so` runtime dependency, and a no-`cgo` `libwayland-client.so` backend (`sys`) built on [`purego`](https://github.com/ebitengine/purego) and [`c0`](https://c0.ekesti.dev) that exposes raw `wl_display*` and `wl_surface*` pointers for `VK_KHR_wayland_surface` and EGL WSI.
 
 #### Why wlx?
 
@@ -83,6 +83,16 @@ func main() {
 For `epoll`-based event loops, both `wire` and `sys` support the standard Wayland `PrepareRead` -> `Flush` (returning `unix.EAGAIN` on socket backpressure while a read is prepared so callers can register `EPOLLOUT`) -> `ReadEvents` / `CancelRead` -> `DispatchPending` lifecycle.
 
 For a complete zero-`libwayland` GPU rendering and explicit-sync presentation loop, see [`examples/vulkan-dmabuf`](examples/vulkan-dmabuf/main.go).
+
+#### Documentation
+
+Full guides and package reference live at [wlx.ekesti.dev](https://wlx.ekesti.dev):
+
+- [Getting Started](https://wlx.ekesti.dev/guides/getting-started): `globals.Bind`, `shm.NewRing`, and `loop.New` epoll loops
+- [Backends](https://wlx.ekesti.dev/guides/backends): pure-Go `wire` vs `c0`/`purego` `sys`, `NativeHandles`, and `ClampVersion`
+- [DMA-BUF and Sync](https://wlx.ekesti.dev/guides/dmabuf-and-sync): feedback tranches, DRM render nodes, and `dmabuf.Surface` explicit sync
+- [Code Generation](https://wlx.ekesti.dev/guides/codegen): generating custom Wayland XML bindings with `cmd/wlx-gen`
+- [Benchmarks](https://wlx.ekesti.dev/guides/benchmarks) and [Packages](https://wlx.ekesti.dev/reference/packages)
 
 #### Packages
 
