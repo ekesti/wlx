@@ -6,8 +6,6 @@
 
 Dual-backend Wayland client protocol library and DMA-BUF presentation toolkit for Go (`CGO_ENABLED=0` on Linux `amd64` and `arm64`).
 
-[Documentation](https://wlx.ekesti.dev) · [Vulkan DMA-BUF Example](examples/vulkan-dmabuf/main.go) · [Go Reference](https://pkg.go.dev/ekesti.dev/wlx)
-
 - **Two backends, one API:** pure-Go Unix socket transport (`wire`, zero `libwayland-client.so` dependency, zero-alloc hot paths) and no-`cgo` `libwayland-client.so` transport (`sys` via [`purego`](https://github.com/ebitengine/purego) and [`c0`](https://c0.ekesti.dev)) with `RawDisplay()` / `RawSurface()` for Vulkan and EGL WSI.
 - **Complete desktop plumbing:** generated `core`, `xdg`, `wp`, `zwp`, and `wlr` bindings plus `dmabuf` (v4 feedback tranches and pure-Go DRM syncobj explicit sync), `shm`, `globals`, `loop`, `output`, `seat`, `xkb`, `ime`, `data`, `surface`, and `cmd/wlx-gen`.
 
@@ -37,6 +35,11 @@ if err != nil {
 }
 fmt.Printf("backend=%s compositor=%d\n", conn.BackendName(), g.Compositor.ID())
 ```
+
+#### Links
+
+- [Documentation](https://wlx.ekesti.dev)
+- [Benchmarks](https://wlx.ekesti.dev/guides/benchmarks)
 
 ### License
 
