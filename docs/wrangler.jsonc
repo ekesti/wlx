@@ -1,0 +1,15 @@
+{
+  "$schema": "https://developers.cloudflare.com/schemas/wrangler.json",
+  "name": "wlx-docs",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./build",
+    "html_handling": "drop-trailing-slash"
+  },
+  "routes": [
+    {
+      "pattern": "wlx.ekesti.dev",
+      "custom_domain": true
+    }
+  ]
+}

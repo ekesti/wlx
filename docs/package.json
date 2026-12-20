@@ -3,14 +3,14 @@
   "private": true,
   "license": "MIT",
   "type": "module",
+  "packageManager": "bun@1.4.4",
   "scripts": {
     "dev": "prophecy dev",
     "build": "prophecy build",
     "check": "prophecy check --strict"
   },
   "devDependencies": {
-    "@ekesti/prophecy": "^0.1.15",
-    "@sveltejs/adapter-vercel": "^7.0.5"
+    "@ekesti/prophecy": "^0.1.15"
   },
   "engines": {
     "bun": ">=1.4.2"
