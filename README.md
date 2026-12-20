@@ -1,9 +1,10 @@
 ### wlx
 
+[![Docs](https://img.shields.io/badge/docs-wlx.ekesti.dev-4ecdc4)](https://wlx.ekesti.dev)
 [![CI](https://github.com/ekesti/wlx/actions/workflows/ci.yml/badge.svg)](https://github.com/ekesti/wlx/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/ekesti.dev/wlx.svg)](https://pkg.go.dev/ekesti.dev/wlx)
 
-Dual-backend Wayland client protocol library and DMA-BUF presentation toolkit for Go (`CGO_ENABLED=0` on Linux `amd64` and `arm64`).
+Dual-backend Wayland client protocol library and DMA-BUF presentation toolkit for Go (`CGO_ENABLED=0` on Linux `amd64` and `arm64`). Read the full documentation at [wlx.ekesti.dev](https://wlx.ekesti.dev).
 
 `wlx` speaks the Wayland protocol over two interchangeable backends behind one `wlx.Transport` interface: a pure-Go Unix socket wire backend (`wire`) with zero `libwayland-client.so` runtime dependency, and a no-`cgo` `libwayland-client.so` backend (`sys`) built on [`purego`](https://github.com/ebitengine/purego) and [`c0`](https://github.com/ekesti/c0) that exposes raw `wl_display*` and `wl_surface*` pointers for `VK_KHR_wayland_surface` and EGL WSI.
 

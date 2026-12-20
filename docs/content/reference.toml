@@ -1,0 +1,12 @@
+preset = "docs"
+title = "Reference"
+toc = { depth = 3 }
+edit_link = true
+pagination = true
+breadcrumbs = true
+search = true
+
+[order]
+"." = [
+  "packages",
+]

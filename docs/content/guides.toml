@@ -1,0 +1,16 @@
+preset = "docs"
+title = "Guides"
+toc = { depth = 3 }
+edit_link = true
+pagination = true
+breadcrumbs = true
+search = true
+
+[order]
+"." = [
+  "getting-started",
+  "backends",
+  "dmabuf-and-sync",
+  "codegen",
+  "benchmarks",
+]

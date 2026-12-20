@@ -1,0 +1,6 @@
+.prophecy/
+.svelte-kit/
+.vercel/
+build/
+node_modules/
+.DS_Store

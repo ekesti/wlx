@@ -1,0 +1,63 @@
+prophecy = 1
+
+[site]
+id = "wlx-docs"
+origin = "https://wlx.ekesti.dev"
+title = "wlx"
+description = "Dual-backend Wayland client protocol library and DMA-BUF presentation toolkit for pure Go."
+preset = "docs"
+
+[i18n]
+default = "en"
+locales = ["en"]
+
+[[nav]]
+to = "/overview"
+label = "Overview"
+
+[[nav]]
+to = "/guides/getting-started"
+label = "Guides"
+
+[[nav]]
+to = "/reference/packages"
+label = "Packages"
+
+[repo]
+url = "https://github.com/ekesti/wlx"
+branch = "main"
+dir = "docs"
+
+[theme]
+accent = "#4ecdc4"
+scheme = "auto"
+
+[footer]
+note = "Copyright © 2026 Ekesti Labs · MIT"
+
+[[footer.groups]]
+title = "Start"
+links = [
+  { label = "Overview", to = "/overview" },
+  { label = "Getting Started", to = "/guides/getting-started" },
+  { label = "Backends", to = "/guides/backends" },
+]
+
+[[footer.groups]]
+title = "Deep Dives"
+links = [
+  { label = "DMA-BUF and Sync", to = "/guides/dmabuf-and-sync" },
+  { label = "XML Code Generation", to = "/guides/codegen" },
+  { label = "Benchmarks", to = "/guides/benchmarks" },
+]
+
+[[footer.groups]]
+title = "Reference"
+links = [
+  { label = "Packages", to = "/reference/packages" },
+  { label = "GitHub", to = "https://github.com/ekesti/wlx" },
+  { label = "Go Reference", to = "https://pkg.go.dev/ekesti.dev/wlx" },
+]
+
+[build]
+adapter = "vercel"

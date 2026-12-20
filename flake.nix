@@ -30,6 +30,7 @@
                   golangci-lint
                   gopls
                   nixpkgs-fmt
+                  bun
                 ]
                 ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
                   wayland
