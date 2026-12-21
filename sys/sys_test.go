@@ -134,7 +134,7 @@ func TestSysConnectFDNoDoubleCloseOnFailure(t *testing.T) {
 	defer unix.Close(fds[1])
 
 	orig := wlDisplayConnectToFD
-	var reclaimedFD = -1
+	reclaimedFD := -1
 	wlDisplayConnectToFD = func(fd int32) uintptr {
 		// Simulate libwayland closing fd on failure, followed immediately by
 		// another open() reusing that exact FD slot.
