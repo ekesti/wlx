@@ -5,6 +5,7 @@ package loop_test
 import (
 	"encoding/binary"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -151,5 +152,130 @@ func TestLoopClosedRunDoesNotSpinAndBackpressureStaysResponsive(t *testing.T) {
 	l2.Close()
 	if err := l2.Run(); !errors.Is(err, wlx.ErrDestroyed) {
 		t.Fatalf("Run after Close = %v, want ErrDestroyed", err)
+	}
+}
+
+func TestLoopStaleTimerSuppressedWhenDisarmedOrRearmedInSameStep(t *testing.T) {
+	for _, rearm := range []bool{false, true} {
+		name := "disarm"
+		if rearm {
+			name = "rearm"
+		}
+		t.Run(name, func(t *testing.T) {
+			fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+			if err != nil {
+				t.Fatalf("Socketpair: %v", err)
+			}
+			defer unix.Close(fds[1])
+
+			conn, err := wire.ConnectFD(fds[0])
+			if err != nil {
+				t.Fatalf("ConnectFD: %v", err)
+			}
+			defer conn.Close()
+
+			l, err := loop.New(conn, nil)
+			if err != nil {
+				t.Fatalf("loop.New: %v", err)
+			}
+			defer l.Close()
+
+			var ticks, cbRan atomic.Int32
+			tm, err := l.AddTimer(func() { ticks.Add(1) })
+			if err != nil {
+				t.Fatalf("AddTimer: %v", err)
+			}
+
+			// Register wl_callback.done that disarms (or disarms + rearms) tm during DispatchPending,
+			// matching the key-A-release + key-B-press race in audit #53.
+			cb, err := core.DisplayFromObject(conn.Display()).Sync()
+			if err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			cb.SetListener(core.CallbackListener{
+				Done: func(uint32) {
+					cbRan.Add(1)
+					tm.Disarm()
+					if rearm {
+						tm.ArmOnce(500 * time.Millisecond)
+					}
+				},
+			})
+			_ = conn.Flush()
+
+			// Expire timer BEFORE Step so both timerfd and Wayland socket are ready in the same epoll batch.
+			tm.ArmOnce(2 * time.Millisecond)
+			time.Sleep(15 * time.Millisecond)
+
+			var ev []byte
+			ev = binary.LittleEndian.AppendUint32(ev, cb.ID())
+			ev = binary.LittleEndian.AppendUint32(ev, 12<<16)
+			ev = binary.LittleEndian.AppendUint32(ev, 1)
+			if _, err := unix.Write(fds[1], ev); err != nil {
+				t.Fatalf("write server event: %v", err)
+			}
+
+			if err := l.Step(); err != nil {
+				t.Fatalf("Step: %v", err)
+			}
+			if cbRan.Load() != 1 {
+				t.Fatalf("Wayland callback did not run in Step: cbRan=%d", cbRan.Load())
+			}
+			if ticks.Load() != 0 {
+				t.Fatalf("stale timer fired %d times despite %s in same Step batch", ticks.Load(), name)
+			}
+		})
+	}
+}
+
+func TestLoopConcurrentTimerOpsAndCloseNoRace(t *testing.T) {
+	for range 20 {
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("Socketpair: %v", err)
+		}
+		conn, err := wire.ConnectFD(fds[0])
+		if err != nil {
+			_ = unix.Close(fds[1])
+			t.Fatalf("ConnectFD: %v", err)
+		}
+		l, err := loop.New(conn, nil)
+		if err != nil {
+			_ = conn.Close()
+			_ = unix.Close(fds[1])
+			t.Fatalf("loop.New: %v", err)
+		}
+
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			for range 10 {
+				tm, err := l.AddTimer(func() {})
+				if err == nil {
+					tm.ArmOnce(time.Millisecond)
+					tm.Disarm()
+					l.RemoveTimer(tm)
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 10 {
+				tm, err := l.AddTimer(func() {})
+				if err == nil {
+					tm.ArmOnce(time.Millisecond)
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			time.Sleep(time.Millisecond)
+			l.Close()
+		}()
+		wg.Wait()
+		l.Close()
+		_ = conn.Close()
+		_ = unix.Close(fds[1])
 	}
 }

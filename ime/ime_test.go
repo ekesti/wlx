@@ -4,10 +4,12 @@ package ime_test
 
 import (
 	"encoding/binary"
+	"errors"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"ekesti.dev/wlx"
 	"ekesti.dev/wlx/ime"
 	"ekesti.dev/wlx/proto/core"
 	"ekesti.dev/wlx/proto/zwp"
@@ -118,5 +120,147 @@ func TestDoneSerialMismatchHoldsDeferredSync(t *testing.T) {
 	_ = conn.DispatchPending()
 	if n, err := unix.Read(fds[1], drain); err != nil || n == 0 {
 		t.Fatalf("matching done(1) did not flush deferred Sync: n=%d err=%v", n, err)
+	}
+}
+
+func drainOps(fd int) [][2]uint32 {
+	_ = unix.SetNonblock(fd, true)
+	var raw []byte
+	var tmp [4096]byte
+	for {
+		n, err := unix.Read(fd, tmp[:])
+		if n > 0 {
+			raw = append(raw, tmp[:n]...)
+		}
+		if err != nil || n == 0 {
+			break
+		}
+	}
+	var ops [][2]uint32
+	for len(raw) >= 8 {
+		objID := binary.LittleEndian.Uint32(raw[0:4])
+		word := binary.LittleEndian.Uint32(raw[4:8])
+		op := word & 0xffff
+		sz := int(word >> 16)
+		if sz < 8 || len(raw) < sz {
+			break
+		}
+		ops = append(ops, [2]uint32{objID, op})
+		raw = raw[sz:]
+	}
+	return ops
+}
+
+func TestIMEGlobalRemoveSeatReplacementAndSyncErrors(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	defer unix.Close(fds[1])
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		t.Fatalf("ConnectFD: %v", err)
+	}
+	defer conn.Close()
+
+	client := ime.New(conn, ime.Handler{})
+	defer client.Close()
+
+	disp := core.DisplayFromObject(conn.Display())
+	reg, _ := disp.GetRegistry()
+	seat1Obj, _ := reg.Bind(1, &core.SeatInterface, 1)
+	seat2Obj, _ := reg.Bind(2, &core.SeatInterface, 1)
+
+	if !client.HandleGlobal(reg, 10, zwp.TextInputManagerV3Interface.Name, 1) {
+		t.Fatal("HandleGlobal did not claim text_input_manager_v3")
+	}
+	if !client.Available() {
+		t.Fatal("Available() = false after bind")
+	}
+	client.BindSeat(core.SeatFromObject(seat1Obj))
+	_ = conn.Flush()
+	_ = drainOps(fds[1])
+
+	// 1. Valid SyncErr succeeds and caches surrounding text.
+	if err := client.SyncErr(ime.State{Enabled: true, HasSurrounding: true, Surrounding: "hello", CursorByte: 5, AnchorByte: 5}); err != nil {
+		t.Fatalf("initial valid SyncErr: %v", err)
+	}
+	_ = conn.Flush()
+	_ = drainOps(fds[1])
+
+	// 2. Embedded NUL in surrounding text must fail SyncErr, re-send enable (opcode 1)
+	// to clear stale compositor surrounding text, and NOT suppress subsequent retries.
+	if err := client.SyncErr(ime.State{Enabled: true, HasSurrounding: true, Surrounding: "a\x00b", CursorByte: 1, AnchorByte: 1}); err == nil {
+		t.Fatal("SyncErr with embedded NUL unexpectedly succeeded")
+	}
+	_ = conn.Flush()
+	ops := drainOps(fds[1])
+	sawEnable := false
+	sawSurrounding := false
+	sawCommit := false
+	for _, op := range ops {
+		switch op[1] {
+		case 1: // enable
+			sawEnable = true
+		case 3: // set_surrounding_text
+			sawSurrounding = true
+		case 7: // commit
+			sawCommit = true
+		}
+	}
+	if !sawEnable || sawSurrounding || !sawCommit {
+		t.Fatalf("embedded NUL sync ops = %v, want enable=true surrounding=false commit=true", ops)
+	}
+
+	// 3. Subsequent valid SyncErr must send set_surrounding_text cleanly.
+	if err := client.SyncErr(ime.State{Enabled: true, HasSurrounding: true, Surrounding: "fixed", CursorByte: 5, AnchorByte: 5}); err != nil {
+		t.Fatalf("recovery SyncErr: %v", err)
+	}
+	_ = conn.Flush()
+	ops = drainOps(fds[1])
+	sawSurrounding = false
+	for _, op := range ops {
+		if op[1] == 3 {
+			sawSurrounding = true
+		}
+	}
+	if !sawSurrounding {
+		t.Fatalf("recovery SyncErr did not send set_surrounding_text: ops=%v", ops)
+	}
+
+	// 4. Seat replacement retires old text_input and creates a new one.
+	client.BindSeat(core.SeatFromObject(seat2Obj))
+	_ = conn.Flush()
+	ops = drainOps(fds[1])
+	sawDestroy := false
+	sawGetTI := false
+	for _, op := range ops {
+		if op[1] == 0 { // text_input_v3.destroy or mgr.destroy
+			sawDestroy = true
+		}
+		if op[1] == 1 { // mgr.get_text_input
+			sawGetTI = true
+		}
+	}
+	if !sawDestroy || !sawGetTI {
+		t.Fatalf("BindSeat replacement ops = %v, want destroy and get_text_input", ops)
+	}
+
+	// 5. HandleGlobalRemove retires manager + text_input and allows clean rebind.
+	client.HandleGlobalRemove(10)
+	if client.Available() {
+		t.Fatal("Available() = true after HandleGlobalRemove")
+	}
+	if !client.HandleGlobal(reg, 11, zwp.TextInputManagerV3Interface.Name, 1) {
+		t.Fatal("rebind HandleGlobal did not claim replacement manager")
+	}
+	if !client.Available() {
+		t.Fatal("Available() = false after rebind")
+	}
+
+	// 6. SyncErr after Close returns ErrDestroyed.
+	client.Close()
+	if err := client.SyncErr(ime.State{Enabled: true}); !errors.Is(err, wlx.ErrDestroyed) {
+		t.Fatalf("SyncErr after Close = %v, want ErrDestroyed", err)
 	}
 }

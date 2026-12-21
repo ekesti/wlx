@@ -33,9 +33,16 @@ type Options struct {
 // Backends register themselves via RegisterBackend when imported.
 type Opener func(opts Options) (Transport, error)
 
+// FDOpener opens a Transport from an already-connected socket file descriptor.
+// Ownership of fd transfers to the returned Transport on success; on error,
+// fd remains open and owned by the caller so Connect can try another backend
+// on the same inherited socket or close fd before returning.
+type FDOpener func(fd int) (Transport, error)
+
 var (
 	openersMu       sync.RWMutex
 	openers         = map[Backend]Opener{}
+	fdOpeners       = map[Backend]FDOpener{}
 	waylandSocketMu sync.Mutex
 )
 
@@ -62,6 +69,15 @@ func TakeWaylandSocket() (int, bool, error) {
 func RegisterBackend(b Backend, fn Opener) {
 	openersMu.Lock()
 	openers[b] = fn
+	delete(fdOpeners, b)
+	openersMu.Unlock()
+}
+
+// RegisterFDBackend registers an inherited-FD Transport opener for wire or sys
+// so Connect preserves WAYLAND_SOCKET across automatic backend fallback.
+func RegisterFDBackend(b Backend, fn FDOpener) {
+	openersMu.Lock()
+	fdOpeners[b] = fn
 	openersMu.Unlock()
 }
 
@@ -70,6 +86,57 @@ func getOpener(b Backend) Opener {
 	fn := openers[b]
 	openersMu.RUnlock()
 	return fn
+}
+
+func getFDOpener(b Backend) FDOpener {
+	openersMu.RLock()
+	fn := fdOpeners[b]
+	openersMu.RUnlock()
+	return fn
+}
+
+func connectInheritedFD(b Backend, fd int) (Transport, error) {
+	if b != BackendAuto {
+		fn := getFDOpener(b)
+		if fn == nil {
+			CloseFD(fd)
+			if getOpener(b) != nil {
+				return nil, fmt.Errorf("%w: backend %d does not support inherited WAYLAND_SOCKET", ErrUnsupported, b)
+			}
+			return nil, fmt.Errorf("%w: backend %d not registered", ErrUnsupported, b)
+		}
+		t, err := fn(fd)
+		if err != nil {
+			CloseFD(fd)
+			return nil, err
+		}
+		return t, nil
+	}
+
+	var wireErr error
+	if fn := getFDOpener(BackendWire); fn != nil {
+		t, err := fn(fd)
+		if err == nil {
+			return t, nil
+		}
+		wireErr = err
+	}
+	if fn := getFDOpener(BackendSys); fn != nil {
+		t, err := fn(fd)
+		if err == nil {
+			return t, nil
+		}
+		CloseFD(fd)
+		if wireErr != nil {
+			return nil, errors.Join(wireErr, err)
+		}
+		return nil, err
+	}
+	CloseFD(fd)
+	if wireErr != nil {
+		return nil, wireErr
+	}
+	return nil, fmt.Errorf("%w: no wlx backend registered (import wlx/wire and/or wlx/sys)", ErrUnsupported)
 }
 
 // Connect opens a Wayland connection using the requested backend.
@@ -83,6 +150,21 @@ func Connect(opts Options) (Transport, error) {
 			b = BackendWire
 		case "sys":
 			b = BackendSys
+		}
+	}
+
+	if opts.Display == "" {
+		// Claim WAYLAND_SOCKET once before backend selection so a backend
+		// initialization failure can never consume the inherited FD and then
+		// silently fall back to ambient WAYLAND_DISPLAY.
+		if b == BackendAuto || getFDOpener(b) != nil {
+			fd, hasSock, err := TakeWaylandSocket()
+			if err != nil {
+				return nil, err
+			}
+			if hasSock {
+				return connectInheritedFD(b, fd)
+			}
 		}
 	}
 

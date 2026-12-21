@@ -196,33 +196,61 @@ func attachFeedbackWatcher(fb wp.LinuxDmabufFeedbackV1, onUpdate func(*Feedback)
 	return w
 }
 
-func (w *FeedbackWatcher) handleFormatTable(fd int, size uint32) {
-	defer func() { _ = unix.Close(fd) }()
-	if size == 0 || size%16 != 0 {
-		return
+const maxFormatTableSize = 16 << 20 // 16 MiB cap on compositor-supplied format_table
+
+func readFormatTable(fd int, size uint32) ([]FormatModifier, bool) {
+	if fd < 0 || size == 0 || size%16 != 0 || size > maxFormatTableSize {
+		return nil, false
 	}
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil || st.Size < int64(size) {
-		return
+		return nil, false
 	}
-	mem, err := unix.Mmap(fd, 0, int(size), unix.PROT_READ, unix.MAP_PRIVATE)
-	if err != nil {
-		return
-	}
-	defer func() { _ = unix.Munmap(mem) }()
 
-	count := int(size) / 16
+	buf := make([]byte, int(size))
+	readOff := 0
+	for readOff < len(buf) {
+		n, err := unix.Pread(fd, buf[readOff:], int64(readOff))
+		if err != nil {
+			if err == unix.EINTR {
+				continue
+			}
+			return nil, false
+		}
+		if n == 0 {
+			return nil, false
+		}
+		readOff += n
+	}
+
+	count := len(buf) / 16
 	table := make([]FormatModifier, count)
 	for i := 0; i < count; i++ {
 		off := i * 16
 		table[i] = FormatModifier{
-			Format:   binary.LittleEndian.Uint32(mem[off : off+4]),
-			Modifier: binary.LittleEndian.Uint64(mem[off+8 : off+16]),
+			Format:   binary.LittleEndian.Uint32(buf[off : off+4]),
+			Modifier: binary.LittleEndian.Uint64(buf[off+8 : off+16]),
 		}
 	}
+	return table, true
+}
+
+func (w *FeedbackWatcher) handleFormatTable(fd int, size uint32) {
+	defer func() {
+		if fd >= 0 {
+			_ = unix.Close(fd)
+		}
+	}()
+	table, ok := readFormatTable(fd, size)
 
 	w.mu.Lock()
-	w.table = table
+	if ok {
+		w.table = table
+	} else {
+		// Invalidate any previous table so subsequent tranche_formats indices
+		// cannot silently resolve against stale entries.
+		w.table = nil
+	}
 	w.mu.Unlock()
 }
 

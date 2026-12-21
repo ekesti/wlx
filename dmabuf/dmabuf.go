@@ -7,15 +7,21 @@ package dmabuf
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"ekesti.dev/wlx"
 	"ekesti.dev/wlx/proto/core"
 	"ekesti.dev/wlx/proto/wp"
 	"golang.org/x/sys/unix"
 )
+
+// ErrImportFailed is returned by CreateBuffer when the compositor rejects a
+// DMA-BUF via the nonfatal zwp_linux_buffer_params_v1.failed event.
+var ErrImportFailed = errors.New("wlx/dmabuf: compositor failed to import DMA-BUF")
 
 // FourCC encodes a 4-character DRM pixel format code (little-endian).
 func FourCC(a, b, c, d byte) uint32 {
@@ -122,33 +128,128 @@ type BufferDesc struct {
 	Flags    uint32
 }
 
+func validateBufferDesc(desc BufferDesc) error {
+	if desc.Width <= 0 || desc.Height <= 0 || len(desc.Planes) == 0 || len(desc.Planes) > 4 {
+		return fmt.Errorf("wlx/dmabuf: invalid buffer desc %dx%d planes=%d (must be 1..4)", desc.Width, desc.Height, len(desc.Planes))
+	}
+	for i, pl := range desc.Planes {
+		if pl.FD < 0 {
+			return fmt.Errorf("wlx/dmabuf: plane %d has invalid fd %d", i, pl.FD)
+		}
+	}
+	return nil
+}
+
+func populateBufferParams(dm wp.LinuxDmabufV1, desc BufferDesc) (wp.LinuxBufferParamsV1, error) {
+	if err := validateBufferDesc(desc); err != nil {
+		return wp.LinuxBufferParamsV1{}, err
+	}
+	params, err := dm.CreateParams()
+	if err != nil {
+		return wp.LinuxBufferParamsV1{}, fmt.Errorf("wlx/dmabuf: create_params: %w", err)
+	}
+	modHi := uint32(desc.Modifier >> 32)
+	modLo := uint32(desc.Modifier)
+	for i, pl := range desc.Planes {
+		if err := params.Add(pl.FD, uint32(i), pl.Offset, pl.Stride, modHi, modLo); err != nil {
+			_ = params.Destroy()
+			return wp.LinuxBufferParamsV1{}, fmt.Errorf("wlx/dmabuf: params.add plane %d: %w", i, err)
+		}
+	}
+	return params, nil
+}
+
+// CreateBuffer wraps a DMA-BUF as a wl_buffer using the asynchronous
+// zwp_linux_buffer_params_v1.create request, waiting for the compositor's
+// created or failed event via a Wayland roundtrip on dm.Conn().
+//
+// Unlike CreateBufferImmed, CreateBuffer retains the params object until the
+// compositor reports success or failure, destroys params once the outcome
+// arrives, and returns ErrImportFailed on nonfatal import failures instead of
+// returning an unusable wl_buffer. It works on all zwp_linux_dmabuf_v1 versions.
+func CreateBuffer(dm wp.LinuxDmabufV1, desc BufferDesc) (core.Buffer, error) {
+	if err := validateBufferDesc(desc); err != nil {
+		return core.Buffer{}, err
+	}
+	conn := dm.Conn()
+	if dm.IsZero() || conn == nil {
+		return core.Buffer{}, wlx.ErrDestroyed
+	}
+
+	params, err := populateBufferParams(dm, desc)
+	if err != nil {
+		return core.Buffer{}, err
+	}
+	paramsDestroyed := false
+	destroyParams := func() {
+		if !paramsDestroyed {
+			paramsDestroyed = true
+			_ = params.Destroy()
+		}
+	}
+	defer destroyParams()
+
+	var (
+		buf    core.Buffer
+		done   bool
+		failed bool
+	)
+	params.SetListener(wp.LinuxBufferParamsV1Listener{
+		Created: func(b core.Buffer) {
+			if done {
+				if !b.IsZero() {
+					_ = b.Destroy()
+				}
+				return
+			}
+			buf = b
+			done = true
+			destroyParams()
+		},
+		Failed: func() {
+			if done {
+				return
+			}
+			failed = true
+			done = true
+			destroyParams()
+		},
+	})
+
+	if err := params.Create(desc.Width, desc.Height, desc.Format, desc.Flags); err != nil {
+		return core.Buffer{}, fmt.Errorf("wlx/dmabuf: params.create: %w", err)
+	}
+	if err := conn.Roundtrip(); err != nil {
+		if done && !failed && !buf.IsZero() {
+			_ = buf.Destroy()
+		}
+		return core.Buffer{}, fmt.Errorf("wlx/dmabuf: params.create roundtrip: %w", err)
+	}
+	if failed {
+		return core.Buffer{}, ErrImportFailed
+	}
+	if !done || buf.IsZero() {
+		return core.Buffer{}, fmt.Errorf("%w: compositor did not emit created or failed", ErrImportFailed)
+	}
+	return buf, nil
+}
+
 // CreateBufferImmed wraps a DMA-BUF as a wl_buffer without a roundtrip using
 // zwp_linux_buffer_params_v1.create_immed (requires zwp_linux_dmabuf_v1 >= 2).
 // The temporary params object is destroyed immediately after creating the buffer.
+//
+// Because params is destroyed immediately without waiting for the compositor's
+// failed event, nonfatal import failures are not reported by CreateBufferImmed;
+// callers that must detect and recover from import failures should use CreateBuffer.
 func CreateBufferImmed(dm wp.LinuxDmabufV1, desc BufferDesc) (core.Buffer, error) {
 	if dm.Version() < 2 {
 		return core.Buffer{}, fmt.Errorf("wlx/dmabuf: create_immed requires zwp_linux_dmabuf_v1 >= 2 (bound v%d)", dm.Version())
 	}
-	if desc.Width <= 0 || desc.Height <= 0 || len(desc.Planes) == 0 || len(desc.Planes) > 4 {
-		return core.Buffer{}, fmt.Errorf("wlx/dmabuf: invalid buffer desc %dx%d planes=%d (must be 1..4)", desc.Width, desc.Height, len(desc.Planes))
-	}
-
-	params, err := dm.CreateParams()
+	params, err := populateBufferParams(dm, desc)
 	if err != nil {
-		return core.Buffer{}, fmt.Errorf("wlx/dmabuf: create_params: %w", err)
+		return core.Buffer{}, err
 	}
 	defer func() { _ = params.Destroy() }()
-
-	modHi := uint32(desc.Modifier >> 32)
-	modLo := uint32(desc.Modifier)
-	for i, pl := range desc.Planes {
-		if pl.FD < 0 {
-			return core.Buffer{}, fmt.Errorf("wlx/dmabuf: plane %d has invalid fd %d", i, pl.FD)
-		}
-		if err := params.Add(pl.FD, uint32(i), pl.Offset, pl.Stride, modHi, modLo); err != nil {
-			return core.Buffer{}, fmt.Errorf("wlx/dmabuf: params.add plane %d: %w", i, err)
-		}
-	}
 
 	buf, err := params.CreateImmed(desc.Width, desc.Height, desc.Format, desc.Flags)
 	if err != nil {

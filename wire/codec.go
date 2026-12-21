@@ -24,6 +24,26 @@ func pad4(n int) int {
 	return (n + 3) &^ 3
 }
 
+// countMsgFDs returns how many incoming FD ('h') arguments msg requires when
+// delivered to an object bound at objVersion, respecting the leading since
+// version prefix in msg.Signature.
+func countMsgFDs(objVersion uint32, msg *wlx.MsgDesc) int {
+	if msg == nil {
+		return 0
+	}
+	if since := wlx.SigSince(msg.Signature); since > 1 && objVersion < since {
+		return 0
+	}
+	sig := wlx.SkipSigSince(msg.Signature)
+	n := 0
+	for i := 0; i < len(sig); i++ {
+		if sig[i] == 'h' {
+			n++
+		}
+	}
+	return n
+}
+
 // encodeRequestLocked appends a wire-encoded Wayland request to c.outBytes and
 // any dup'd file descriptors to c.outFDs. Caller must hold c.mu.
 func (c *Conn) encodeRequestLocked(objID uint32, opcode uint16, msg *wlx.MsgDesc, newID uint32, args []wlx.Arg) error {
@@ -60,13 +80,16 @@ func (c *Conn) encodeRequestLocked(objID uint32, opcode uint16, msg *wlx.MsgDesc
 			c.outBytes = binary.LittleEndian.AppendUint32(c.outBytes, uint32(a.U64))
 
 		case 'o':
-			id := a.Obj.ID()
-			if id == 0 {
+			var id uint32
+			if a.Obj.IsZero() {
 				if !nullable {
 					return rollback(fmt.Errorf("wlx/wire: %s arg %d: null object for non-nullable argument", msg.Name, i))
 				}
-			} else if c.liveEntryLocked(a.Obj) == nil {
-				return rollback(wlx.ErrDestroyed)
+			} else {
+				if c.liveEntryLocked(a.Obj) == nil {
+					return rollback(wlx.ErrDestroyed)
+				}
+				id = a.Obj.ID()
 			}
 			c.outBytes = binary.LittleEndian.AppendUint32(c.outBytes, id)
 
@@ -147,7 +170,7 @@ func (c *Conn) decodeEventArgsLocked(parentVersion uint32, msg *wlx.MsgDesc, pay
 	}
 
 	for {
-		typ, _, rest, ok := wlx.NextSigArg(sig)
+		typ, nullable, rest, ok := wlx.NextSigArg(sig)
 		if !ok {
 			break
 		}
@@ -170,10 +193,13 @@ func (c *Conn) decodeEventArgsLocked(parentVersion uint32, msg *wlx.MsgDesc, pay
 			n := int(binary.LittleEndian.Uint32(payload[off : off+4]))
 			off += 4
 			if n == 0 {
+				if !nullable {
+					return fail(fmt.Errorf("wlx/wire: %s arg %d: null string for non-nullable argument", msg.Name, i))
+				}
 				dst[i] = wlx.Arg{}
 			} else {
 				padded := pad4(n)
-				if off+padded > len(payload) {
+				if n < 0 || padded < n || padded > len(payload)-off {
 					return fail(fmt.Errorf("wlx/wire: %s truncated string body arg %d (len=%d)", msg.Name, i, n))
 				}
 				if payload[off+n-1] != 0 {
@@ -190,7 +216,7 @@ func (c *Conn) decodeEventArgsLocked(parentVersion uint32, msg *wlx.MsgDesc, pay
 			n := int(binary.LittleEndian.Uint32(payload[off : off+4]))
 			off += 4
 			padded := pad4(n)
-			if off+padded > len(payload) {
+			if n < 0 || padded < n || padded > len(payload)-off {
 				return fail(fmt.Errorf("wlx/wire: %s truncated array body arg %d (len=%d)", msg.Name, i, n))
 			}
 			var b []byte
@@ -208,19 +234,33 @@ func (c *Conn) decodeEventArgsLocked(parentVersion uint32, msg *wlx.MsgDesc, pay
 			refID := binary.LittleEndian.Uint32(payload[off : off+4])
 			off += 4
 			if refID == 0 {
+				if !nullable {
+					return fail(fmt.Errorf("wlx/wire: protocol error: %s arg %d: null object for non-nullable argument", msg.Name, i))
+				}
 				dst[i] = wlx.ObjectArg(wlx.Object{})
 			} else {
-				var targetIface *wlx.InterfaceDesc
-				var targetVer uint32
-				var targetGen uint64
-				if e := c.lookupLocked(refID); e != nil {
-					targetIface = e.iface
-					targetVer = e.version
-					targetGen = e.gen
-				} else if i < len(msg.Types) {
-					targetIface = msg.Types[i]
+				e := c.lookupLocked(refID)
+				if e == nil {
+					return fail(fmt.Errorf("wlx/wire: protocol error: %s arg %d: unknown object id %d", msg.Name, i, refID))
 				}
-				dst[i] = wlx.ObjectArg(wlx.NewObject(c, targetIface, refID, targetVer, 0, targetGen))
+				if i < len(msg.Types) && msg.Types[i] != nil {
+					expected := msg.Types[i]
+					if e.iface == nil || (e.iface != expected && e.iface.Name != expected.Name) {
+						gotName := "<nil>"
+						if e.iface != nil {
+							gotName = e.iface.Name
+						}
+						return fail(fmt.Errorf("wlx/wire: protocol error: %s arg %d: object %d interface %q != expected %q", msg.Name, i, refID, gotName, expected.Name))
+					}
+				}
+				if e.zombie {
+					// Match libwayland's WL_ZOMBIE_OBJECT demarshaling: deliver a
+					// zero (NULL) object when an in-flight event references a
+					// locally destroyed object.
+					dst[i] = wlx.ObjectArg(wlx.Object{})
+				} else {
+					dst[i] = wlx.ObjectArg(wlx.NewObject(c, e.iface, refID, e.version, 0, e.gen))
+				}
 			}
 
 		case 'n':
@@ -229,19 +269,13 @@ func (c *Conn) decodeEventArgsLocked(parentVersion uint32, msg *wlx.MsgDesc, pay
 			}
 			newID := binary.LittleEndian.Uint32(payload[off : off+4])
 			off += 4
-			if newID < minServerID {
-				return fail(fmt.Errorf("wlx/wire: %s invalid server new_id %#x (must be >= %#x)", msg.Name, newID, minServerID))
-			}
 			var targetIface *wlx.InterfaceDesc
 			if i < len(msg.Types) {
 				targetIface = msg.Types[i]
 			}
-			gen := c.nextGenLocked()
-			c.serverObjs[newID] = &objEntry{
-				iface:   targetIface,
-				version: parentVersion,
-				gen:     gen,
-				alive:   true,
+			gen, err := c.installServerObjLocked(newID, targetIface, parentVersion, false)
+			if err != nil {
+				return fail(err)
 			}
 			dst[i] = wlx.Arg{
 				U64: uint64(newID),
@@ -270,39 +304,48 @@ func (c *Conn) decodeEventArgsLocked(parentVersion uint32, msg *wlx.MsgDesc, pay
 // closes any carried FDs so the ancillary queue stays aligned, AND registers
 // any server-created child new_id as a zombie so follow-up events on that
 // orphaned child are also safely drained instead of breaking the connection.
-func (c *Conn) drainZombieEventLocked(parentVersion uint32, msg *wlx.MsgDesc, payload []byte) {
+func (c *Conn) drainZombieEventLocked(parentVersion uint32, msg *wlx.MsgDesc, payload []byte) error {
 	off := 0
 	sig := wlx.SkipSigSince(msg.Signature)
 	i := 0
 	for {
 		typ, _, rest, ok := wlx.NextSigArg(sig)
 		if !ok {
-			return
+			if off != len(payload) {
+				return fmt.Errorf("wlx/wire: zombie %s payload length mismatch: consumed %d of %d bytes", msg.Name, off, len(payload))
+			}
+			return nil
 		}
 		sig = rest
 		switch typ {
 		case 'i', 'u', 'f', 'o':
+			if off+4 > len(payload) {
+				return fmt.Errorf("wlx/wire: zombie %s truncated scalar/object arg %d", msg.Name, i)
+			}
 			off += 4
 		case 's', 'a':
-			if off+4 <= len(payload) {
-				n := int(binary.LittleEndian.Uint32(payload[off : off+4]))
-				off += 4 + pad4(n)
+			if off+4 > len(payload) {
+				return fmt.Errorf("wlx/wire: zombie %s truncated length arg %d", msg.Name, i)
 			}
+			n := int(binary.LittleEndian.Uint32(payload[off : off+4]))
+			off += 4
+			padded := pad4(n)
+			if n < 0 || padded < n || padded > len(payload)-off {
+				return fmt.Errorf("wlx/wire: zombie %s truncated body arg %d (len=%d)", msg.Name, i, n)
+			}
+			off += padded
 		case 'n':
-			if off+4 <= len(payload) {
-				newID := binary.LittleEndian.Uint32(payload[off : off+4])
-				off += 4
-				if newID >= minServerID {
-					var targetIface *wlx.InterfaceDesc
-					if i < len(msg.Types) {
-						targetIface = msg.Types[i]
-					}
-					c.serverObjs[newID] = &objEntry{
-						iface:   targetIface,
-						version: parentVersion,
-						zombie:  true,
-					}
-				}
+			if off+4 > len(payload) {
+				return fmt.Errorf("wlx/wire: zombie %s truncated new_id arg %d", msg.Name, i)
+			}
+			newID := binary.LittleEndian.Uint32(payload[off : off+4])
+			off += 4
+			var targetIface *wlx.InterfaceDesc
+			if i < len(msg.Types) {
+				targetIface = msg.Types[i]
+			}
+			if _, err := c.installServerObjLocked(newID, targetIface, parentVersion, true); err != nil {
+				return err
 			}
 		case 'h':
 			if fd, ok := c.popInFDLocked(); ok {

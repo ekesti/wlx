@@ -44,6 +44,9 @@ func init() {
 	wlx.RegisterBackend(wlx.BackendSys, func(opts wlx.Options) (wlx.Transport, error) {
 		return Connect(opts)
 	})
+	wlx.RegisterFDBackend(wlx.BackendSys, func(fd int) (wlx.Transport, error) {
+		return connectFDBorrowed(fd)
+	})
 }
 
 type proxyEntry struct {
@@ -52,6 +55,7 @@ type proxyEntry struct {
 	version uint32
 	gen     uint64
 	handler wlx.EventHandler
+	retired bool
 }
 
 var (
@@ -60,18 +64,104 @@ var (
 	nextSysGen atomic.Uint64
 )
 
+func ifaceHasNewIDEvent(iface *wlx.InterfaceDesc) bool {
+	if iface == nil {
+		return false
+	}
+	for i := range iface.Events {
+		if strings.IndexByte(wlx.SkipSigSince(iface.Events[i].Signature), 'n') >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func zeroArgDestructorOpcode(iface *wlx.InterfaceDesc, ver uint32) (uint16, bool) {
+	if iface == nil {
+		return 0, false
+	}
+	var cMethodCount int32
+	if iface.IsCore {
+		cMethodCount = cInterfaceInfo(iface).methodCount
+	}
+	for op := range iface.Requests {
+		req := &iface.Requests[op]
+		if !req.IsDestructor || wlx.SkipSigSince(req.Signature) != "" {
+			continue
+		}
+		if since := wlx.SigSince(req.Signature); since > 1 && ver < since {
+			continue
+		}
+		if iface.IsCore && int32(op) >= cMethodCount {
+			continue
+		}
+		return uint16(op), true
+	}
+	return 0, false
+}
+
+// disposeRawCArgs closes all incoming FD ('h') arguments and destroys any
+// server-created new_id ('n') proxies for an event that will not be delivered
+// to a Go handler (unregistered/retired proxy, nil handler, or closed conn).
+func disposeRawCArgs(conn *Conn, parentVer uint32, msg *wlx.MsgDesc, sig string, argsPtr uintptr) {
+	if argsPtr == 0 {
+		return
+	}
+	sig = wlx.SkipSigSince(sig)
+	total := min(wlx.SigArgCount(sig), wlx.MaxClosureArgs)
+	if total == 0 {
+		return
+	}
+	rawArgs := unsafe.Slice((*uint64)(cptr(argsPtr)), total)
+	connLive := conn != nil && conn.closeState.Load()&connClosedBit == 0
+	for i := 0; i < total; i++ {
+		typ, _, rest, ok := wlx.NextSigArg(sig)
+		if !ok {
+			return
+		}
+		sig = rest
+		switch typ {
+		case 'h':
+			wlx.CloseFD(int(int32(uint32(rawArgs[i]))))
+		case 'n':
+			p := uintptr(rawArgs[i])
+			if p == 0 {
+				continue
+			}
+			if connLive && msg != nil && i < len(msg.Types) && msg.Types[i] != nil {
+				if op, ok := zeroArgDestructorOpcode(msg.Types[i], parentVer); ok {
+					wlProxyMarshalArrayFlags(p, uint32(op), 0, 0, wlMarshalFlagDestroy, nil)
+					continue
+				}
+			}
+			wlProxyDestroy(p)
+		}
+	}
+}
+
 // wlDispatcherTrampoline is invoked by libwayland-client via the c0-generated
 // wlDispatcherCB callback whenever an event is dispatched on any proxy.
 func wlDispatcherTrampoline(impl, target uintptr, opcode uint32, message, argsPtr uintptr) int32 {
 	proxyMu.RLock()
 	entry := proxyMap[target]
-	var handler wlx.EventHandler
+	var (
+		handler wlx.EventHandler
+		retired bool
+	)
 	if entry != nil {
 		handler = entry.handler
+		retired = entry.retired
 	}
 	proxyMu.RUnlock()
 
 	if entry == nil || entry.iface == nil || int(opcode) >= len(entry.iface.Events) {
+		// Target proxy was concurrently unregistered/destroyed after libwayland
+		// unlocked display->mutex to invoke the dispatcher: still close FDs and
+		// destroy any server-created new_id proxies using the C wl_message signature.
+		if message != 0 && argsPtr != 0 {
+			cMsg := (*cWLMessage)(cptr(message))
+			disposeRawCArgs(nil, 0, nil, goString(cMsg.signature), argsPtr)
+		}
 		return 0
 	}
 
@@ -81,14 +171,11 @@ func wlDispatcherTrampoline(impl, target uintptr, opcode uint32, message, argsPt
 	// wp_presentation_feedback.presented/discarded): unregister before the
 	// handler (making any DestroyProxy call inside handler a safe no-op), then
 	// destroy the C proxy only after handler returns.
-	autoDestroy := msg.IsDestructor && unregisterProxy(target, entry.gen)
+	autoDestroy := !retired && msg.IsDestructor && unregisterProxy(target, entry.gen)
 
-	if entry.conn.closeState.Load()&connClosedBit != 0 {
+	if retired || handler == nil || entry.conn.closeState.Load()&connClosedBit != 0 {
 		if argsPtr != 0 && wlx.SkipSigSince(msg.Signature) != "" {
-			decoded := wlx.AcquireArgs()
-			nArgs := decodeCArgs(entry.conn, entry.version, msg, argsPtr, decoded[:])
-			wlx.CloseEventFDs(msg.Signature, decoded[:nArgs])
-			wlx.ReleaseArgs(decoded, nArgs)
+			disposeRawCArgs(entry.conn, entry.version, msg, msg.Signature, argsPtr)
 		}
 		if autoDestroy {
 			entry.conn.proxyOpMu.Lock()
@@ -99,17 +186,11 @@ func wlDispatcherTrampoline(impl, target uintptr, opcode uint32, message, argsPt
 	}
 
 	if argsPtr == 0 || wlx.SkipSigSince(msg.Signature) == "" {
-		if handler != nil {
-			handler(uint16(opcode), nil)
-		}
+		handler(uint16(opcode), nil)
 	} else {
 		decoded := wlx.AcquireArgs()
 		nArgs := decodeCArgs(entry.conn, entry.version, msg, argsPtr, decoded[:])
-		if handler != nil {
-			handler(uint16(opcode), decoded[:nArgs])
-		} else {
-			wlx.CloseEventFDs(msg.Signature, decoded[:nArgs])
-		}
+		handler(uint16(opcode), decoded[:nArgs])
 		wlx.ReleaseArgs(decoded, nArgs)
 	}
 	if autoDestroy {
@@ -157,13 +238,21 @@ func decodeCArgs(conn *Conn, parentVer uint32, msg *wlx.MsgDesc, argsPtr uintptr
 				var objIface *wlx.InterfaceDesc
 				var objVer uint32
 				var objGen uint64
+				var retired bool
 				proxyMu.RLock()
-				if pe := proxyMap[p]; pe != nil {
-					objIface = pe.iface
-					objVer = pe.version
-					objGen = pe.gen
+				if pe := proxyMap[p]; pe != nil && pe.conn == conn {
+					if pe.retired {
+						retired = true
+					} else {
+						objIface = pe.iface
+						objVer = pe.version
+						objGen = pe.gen
+					}
 				}
 				proxyMu.RUnlock()
+				if retired {
+					break
+				}
 				if p == conn.display.Load() {
 					objGen = 1
 				}
@@ -198,12 +287,15 @@ func decodeCArgs(conn *Conn, parentVer uint32, msg *wlx.MsgDesc, argsPtr uintptr
 
 // Conn is a libwayland-client connection implementing wlx.Transport and wlx.NativeHandles.
 type Conn struct {
-	display      atomic.Uintptr
-	closeState   atomic.Int64 // connClosedBit | active C-call refcount
-	readPrepared atomic.Int32
-	proxyOpMu    sync.RWMutex
-	fd           int
-	wakeFD       int
+	display        atomic.Uintptr
+	closeState     atomic.Int64 // connClosedBit | active C-call refcount
+	readPrepared   atomic.Int32
+	dispatchDepth  atomic.Int32
+	proxyOpMu      sync.RWMutex
+	retiredMu      sync.Mutex
+	retiredProxies []uintptr
+	fd             int
+	wakeFD         int
 }
 
 var (
@@ -274,10 +366,31 @@ func ConnectFD(fd int) (*Conn, error) {
 	}
 	dpy := wlDisplayConnectToFD(int32(fd))
 	if dpy == 0 {
-		_ = unix.Close(fd)
+		// wl_display_connect_to_fd takes ownership of fd and closes it even on failure.
 		return nil, fmt.Errorf("wlx/sys: wl_display_connect_to_fd(%d) failed", fd)
 	}
 	return newConn(dpy)
+}
+
+// connectFDBorrowed implements wlx.FDOpener: takes ownership of fd on success,
+// leaving fd open for caller fallback or cleanup on error.
+func connectFDBorrowed(fd int) (*Conn, error) {
+	if fd < 0 {
+		return nil, fmt.Errorf("wlx/sys: invalid fd %d", fd)
+	}
+	if err := ensureLibWayland(); err != nil {
+		return nil, err
+	}
+	dupFD, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("wlx/sys: dup fd: %w", err)
+	}
+	conn, err := ConnectFD(dupFD)
+	if err != nil {
+		return nil, err
+	}
+	_ = unix.Close(fd)
+	return conn, nil
 }
 
 func newConn(dpy uintptr) (*Conn, error) {
@@ -383,7 +496,7 @@ func (c *Conn) isLiveObject(obj wlx.Object, dpy uintptr) bool {
 	}
 	proxyMu.RLock()
 	pe := proxyMap[p]
-	ok := pe != nil && pe.conn == c && pe.gen == obj.Gen()
+	ok := pe != nil && pe.conn == c && pe.gen == obj.Gen() && !pe.retired
 	proxyMu.RUnlock()
 	return ok
 }
@@ -391,12 +504,71 @@ func (c *Conn) isLiveObject(obj wlx.Object, dpy uintptr) bool {
 func unregisterProxy(proxy uintptr, gen uint64) bool {
 	proxyMu.Lock()
 	pe := proxyMap[proxy]
-	ok := pe != nil && pe.gen == gen
+	ok := pe != nil && pe.gen == gen && !pe.retired
 	if ok {
 		delete(proxyMap, proxy)
 	}
 	proxyMu.Unlock()
 	return ok
+}
+
+// retireProxy logically retires a new_id-producing proxy while leaving its
+// native wl_proxy intact until libwayland's default event queue drains so any
+// already-queued server-created children still pass through wlDispatcherTrampoline
+// and are destroyed cleanly instead of leaking in C memory.
+func (c *Conn) retireProxy(proxy uintptr, gen uint64) bool {
+	proxyMu.Lock()
+	pe := proxyMap[proxy]
+	ok := pe != nil && pe.conn == c && pe.gen == gen && !pe.retired
+	if ok {
+		pe.retired = true
+		pe.handler = nil
+	}
+	proxyMu.Unlock()
+	if ok {
+		c.retiredMu.Lock()
+		c.retiredProxies = append(c.retiredProxies, proxy)
+		c.retiredMu.Unlock()
+	}
+	return ok
+}
+
+func (c *Conn) reapRetiredProxies(dpy uintptr) {
+	if dpy == 0 || c.dispatchDepth.Load() > 0 {
+		return
+	}
+	c.retiredMu.Lock()
+	hasRetired := len(c.retiredProxies) > 0
+	c.retiredMu.Unlock()
+	if !hasRetired {
+		return
+	}
+	if wlDisplayPrepareRead(dpy) != 0 {
+		return
+	}
+	c.reapRetiredProxiesQueueEmpty()
+	wlDisplayCancelRead(dpy)
+}
+
+func (c *Conn) reapRetiredProxiesQueueEmpty() {
+	c.proxyOpMu.Lock()
+	c.retiredMu.Lock()
+	retired := c.retiredProxies
+	c.retiredProxies = nil
+	c.retiredMu.Unlock()
+	if len(retired) > 0 {
+		proxyMu.Lock()
+		for _, p := range retired {
+			if pe := proxyMap[p]; pe != nil && pe.conn == c && pe.retired {
+				delete(proxyMap, p)
+			}
+		}
+		proxyMu.Unlock()
+		for _, p := range retired {
+			wlProxyDestroy(p)
+		}
+	}
+	c.proxyOpMu.Unlock()
 }
 
 func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDesc, newVersion uint32, args []wlx.Arg) (wlx.Object, error) {
@@ -456,6 +628,7 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 	msgSize := 8
 	arrIdx := 0
 	strOff := 0
+	typedNewID := false
 	sig := wlx.SkipSigSince(msg.Signature)
 	i := 0
 	for {
@@ -481,19 +654,28 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 			}
 			sc.rawArgs[i] = uint64(uint32(a.U64))
 		case 'o':
-			p := a.Obj.RawPtr()
-			if p == 0 {
+			var p uintptr
+			if a.Obj.IsZero() {
 				if !nullable {
 					return wlx.Object{}, fmt.Errorf("wlx/sys: %s arg %d: null object for non-nullable argument", msg.Name, i)
 				}
-			} else if !c.isLiveObject(a.Obj, dpy) {
-				return wlx.Object{}, wlx.ErrDestroyed
+			} else {
+				if a.Obj.Conn() != c || a.Obj.RawPtr() == 0 {
+					return wlx.Object{}, fmt.Errorf("%w: %s arg %d: foreign or invalid object argument", wlx.ErrDestroyed, msg.Name, i)
+				}
+				if !c.isLiveObject(a.Obj, dpy) {
+					return wlx.Object{}, wlx.ErrDestroyed
+				}
+				p = a.Obj.RawPtr()
 			}
 			sc.rawArgs[i] = uint64(p)
 			msgSize += 4
 		case 'n':
 			if newIface == nil {
 				return wlx.Object{}, fmt.Errorf("wlx/sys: %s requires non-nil newIface for new_id arg", msg.Name)
+			}
+			if i < len(msg.Types) && msg.Types[i] != nil {
+				typedNewID = true
 			}
 			sc.rawArgs[i] = 0 // filled by libwayland-client
 			msgSize += 4
@@ -566,22 +748,43 @@ func (c *Conn) Marshal(obj wlx.Object, opcode uint16, newIface *wlx.InterfaceDes
 	var cNewIface uintptr
 	if newIface != nil {
 		cNewInfo := cInterfaceInfo(newIface)
-		// Only reject when the loaded libwayland-client library is older than
-		// the generated Go core interface definition (typed constructors like
-		// wl_surface.frame or params.create_immed legitimately inherit the
-		// parent's higher version on v1 interfaces like wl_callback/wl_buffer).
-		if newIface.IsCore && cNewInfo.version < newIface.Version && ver > cNewInfo.version {
-			return wlx.Object{}, fmt.Errorf("%w: %s v%d exceeds loaded libwayland v%d", wlx.ErrUnsupported, newIface.Name, ver, cNewInfo.version)
+		if newIface.IsCore && cNewInfo.version > 0 && ver > cNewInfo.version {
+			if typedNewID || newVersion == 0 {
+				// Typed child constructors (e.g. wl_compositor.create_region,
+				// wl_shm.create_pool, wl_surface.frame) inherit the parent's
+				// version even when an older libwayland-client exposes a lower
+				// child wl_interface.version (e.g. wl_region v1 on 1.21-1.24).
+				ver = cNewInfo.version
+			} else {
+				// Explicit version negotiation (e.g. wl_registry.bind) must not
+				// exceed the loaded libwayland-client core interface version.
+				return wlx.Object{}, fmt.Errorf("%w: %s v%d exceeds loaded libwayland v%d", wlx.ErrUnsupported, newIface.Name, ver, cNewInfo.version)
+			}
 		}
 		cNewIface = cNewInfo.ptr
 	}
 
 	var wlFlags uint32
-	if msg.IsDestructor {
-		if proxy != dpy && !unregisterProxy(proxy, obj.Gen()) {
-			return wlx.Object{}, wlx.ErrDestroyed
+	if msg.IsDestructor && proxy != dpy {
+		if ifaceHasNewIDEvent(iface) {
+			if c.dispatchDepth.Load() == 0 && c.readPrepared.Load() == 0 && wlDisplayPrepareRead(dpy) == 0 {
+				defer wlDisplayCancelRead(dpy)
+				if !unregisterProxy(proxy, obj.Gen()) {
+					return wlx.Object{}, wlx.ErrDestroyed
+				}
+				wlFlags = wlMarshalFlagDestroy
+			} else {
+				if !c.retireProxy(proxy, obj.Gen()) {
+					return wlx.Object{}, wlx.ErrDestroyed
+				}
+				wlFlags = 0
+			}
+		} else {
+			if !unregisterProxy(proxy, obj.Gen()) {
+				return wlx.Object{}, wlx.ErrDestroyed
+			}
+			wlFlags = wlMarshalFlagDestroy
 		}
-		wlFlags = wlMarshalFlagDestroy
 	}
 
 	newProxy := wlProxyMarshalArrayFlags(proxy, uint32(opcode), cNewIface, ver, wlFlags, argsPtr)
@@ -610,7 +813,7 @@ func (c *Conn) SetHandler(obj wlx.Object, fn wlx.EventHandler) {
 		return
 	}
 	proxyMu.Lock()
-	if pe := proxyMap[proxy]; pe != nil && pe.conn == c && pe.gen == obj.Gen() {
+	if pe := proxyMap[proxy]; pe != nil && pe.conn == c && pe.gen == obj.Gen() && !pe.retired {
 		pe.handler = fn
 	}
 	proxyMu.Unlock()
@@ -628,7 +831,16 @@ func (c *Conn) DestroyProxy(obj wlx.Object) {
 		return
 	}
 	c.proxyOpMu.Lock()
-	if unregisterProxy(proxy, obj.Gen()) {
+	if ifaceHasNewIDEvent(obj.Interface()) {
+		if c.dispatchDepth.Load() == 0 && c.readPrepared.Load() == 0 && wlDisplayPrepareRead(dpy) == 0 {
+			if unregisterProxy(proxy, obj.Gen()) {
+				wlProxyDestroy(proxy)
+			}
+			wlDisplayCancelRead(dpy)
+		} else {
+			c.retireProxy(proxy, obj.Gen())
+		}
+	} else if unregisterProxy(proxy, obj.Gen()) {
 		wlProxyDestroy(proxy)
 	}
 	c.proxyOpMu.Unlock()
@@ -722,7 +934,12 @@ func (c *Conn) Roundtrip() error {
 		return wlx.ErrDisconnected
 	}
 	defer c.leaveC()
-	return c.checkRet(dpy, "wl_display_roundtrip", wlDisplayRoundtrip(dpy))
+	c.dispatchDepth.Add(1)
+	ret := wlDisplayRoundtrip(dpy)
+	if c.dispatchDepth.Add(-1) == 0 {
+		c.reapRetiredProxies(dpy)
+	}
+	return c.checkRet(dpy, "wl_display_roundtrip", ret)
 }
 
 func (c *Conn) PrepareRead() (bool, error) {
@@ -731,6 +948,9 @@ func (c *Conn) PrepareRead() (bool, error) {
 		return false, wlx.ErrDisconnected
 	}
 	if wlDisplayPrepareRead(dpy) == 0 {
+		if c.dispatchDepth.Load() == 0 {
+			c.reapRetiredProxiesQueueEmpty()
+		}
 		c.readPrepared.Add(1)
 		// Retain the enterC() reference until ReadEvents() or CancelRead()
 		// finishes or cancels this read preparation so libwayland's reader
@@ -755,42 +975,34 @@ func (c *Conn) consumeReadPrepared() bool {
 }
 
 func (c *Conn) ReadEvents() error {
-	if c.consumeReadPrepared() {
-		defer c.leaveC()
-		dpy := c.display.Load()
-		if dpy == 0 {
-			return wlx.ErrDisconnected
-		}
-		if err := c.checkRet(dpy, "wl_display_read_events", wlDisplayReadEvents(dpy)); err != nil {
-			return err
-		}
+	if !c.consumeReadPrepared() {
 		if c.closeState.Load()&connClosedBit != 0 {
 			return wlx.ErrDisconnected
 		}
-		return nil
+		return errors.New("wlx/sys: ReadEvents called without PrepareRead")
 	}
-	dpy := c.enterC()
+	defer c.leaveC()
+	dpy := c.display.Load()
 	if dpy == 0 {
 		return wlx.ErrDisconnected
 	}
-	defer c.leaveC()
-	return c.checkRet(dpy, "wl_display_read_events", wlDisplayReadEvents(dpy))
+	if err := c.checkRet(dpy, "wl_display_read_events", wlDisplayReadEvents(dpy)); err != nil {
+		return err
+	}
+	if c.closeState.Load()&connClosedBit != 0 {
+		return wlx.ErrDisconnected
+	}
+	return nil
 }
 
 func (c *Conn) CancelRead() {
-	if c.consumeReadPrepared() {
-		defer c.leaveC()
-		if dpy := c.display.Load(); dpy != 0 {
-			wlDisplayCancelRead(dpy)
-		}
-		return
-	}
-	dpy := c.enterC()
-	if dpy == 0 {
+	if !c.consumeReadPrepared() {
 		return
 	}
 	defer c.leaveC()
-	wlDisplayCancelRead(dpy)
+	if dpy := c.display.Load(); dpy != 0 {
+		wlDisplayCancelRead(dpy)
+	}
 }
 
 func (c *Conn) DispatchPending() error {
@@ -799,7 +1011,12 @@ func (c *Conn) DispatchPending() error {
 		return wlx.ErrDisconnected
 	}
 	defer c.leaveC()
-	if err := c.checkRet(dpy, "wl_display_dispatch_pending", wlDisplayDispatchPending(dpy)); err != nil {
+	c.dispatchDepth.Add(1)
+	ret := wlDisplayDispatchPending(dpy)
+	if c.dispatchDepth.Add(-1) == 0 {
+		c.reapRetiredProxies(dpy)
+	}
+	if err := c.checkRet(dpy, "wl_display_dispatch_pending", ret); err != nil {
 		return err
 	}
 	if c.closeState.Load()&connClosedBit != 0 {
@@ -873,10 +1090,25 @@ func (c *Conn) Close() error {
 }
 
 func (c *Conn) finalizeClose() {
-	dpy := c.display.Swap(0)
+	dpy := c.display.Load()
 	if dpy == 0 {
 		return
 	}
+
+	// Drain any closures already queued in libwayland's default queue while
+	// connClosedBit is set so wlDispatcherTrampoline closes queued FDs and
+	// destroys any already-allocated server-created new_id proxies without
+	// invoking user callbacks.
+	if wlDisplayGetError(dpy) == 0 {
+		_ = wlDisplayDispatchPending(dpy)
+	}
+	if !c.display.CompareAndSwap(dpy, 0) {
+		return
+	}
+
+	c.retiredMu.Lock()
+	c.retiredProxies = nil
+	c.retiredMu.Unlock()
 
 	var owned []uintptr
 	proxyMu.Lock()

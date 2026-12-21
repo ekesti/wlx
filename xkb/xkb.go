@@ -7,6 +7,7 @@ package xkb
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"sync"
 	"unsafe"
@@ -24,6 +25,27 @@ const (
 	ModSuper
 )
 
+// ComposeStatus describes the result of feeding a keysym into the XKB compose
+// state machine (dead keys and Compose sequences).
+type ComposeStatus uint8
+
+const (
+	ComposeNothing ComposeStatus = iota
+	ComposeComposing
+	ComposeComposed
+	ComposeCancelled
+)
+
+const (
+	xkbComposeFeedIgnored  uint32 = 0
+	xkbComposeFeedAccepted uint32 = 1
+
+	xkbComposeStatusNothing   uint32 = 0
+	xkbComposeStatusComposing uint32 = 1
+	xkbComposeStatusComposed  uint32 = 2
+	xkbComposeStatusCancelled uint32 = 3
+)
+
 type xkbLib struct {
 	contextNew        func(flags uint32) uintptr
 	contextUnref      func(ctx uintptr)
@@ -39,6 +61,17 @@ type xkbLib struct {
 	stateGetUTF8      func(st uintptr, key uint32, buf *byte, size uintptr) int32
 	stateModActive    func(st uintptr, name *byte, typ uint32) int32
 	keysymToUTF32     func(sym uint32) uint32
+
+	hasCompose            bool
+	composeTableNewLocale func(ctx uintptr, locale *byte, flags uint32) uintptr
+	composeTableUnref     func(table uintptr)
+	composeStateNew       func(table uintptr, flags uint32) uintptr
+	composeStateUnref     func(state uintptr)
+	composeStateFeed      func(state uintptr, sym uint32) uint32
+	composeStateGetStatus func(state uintptr) uint32
+	composeStateGetUTF8   func(state uintptr, buf *byte, size uintptr) int32
+	composeStateGetOneSym func(state uintptr) uint32
+	composeStateReset     func(state uintptr)
 }
 
 var (
@@ -80,20 +113,79 @@ func loadLib() (*xkbLib, error) {
 		purego.RegisterLibFunc(&x.stateGetUTF8, h, "xkb_state_key_get_utf8")
 		purego.RegisterLibFunc(&x.stateModActive, h, "xkb_state_mod_name_is_active")
 		purego.RegisterLibFunc(&x.keysymToUTF32, h, "xkb_keysym_to_utf32")
+
+		loadOptionalCompose(x, h)
 		libInst = x
 	})
 	return libInst, libErr
 }
 
-// State owns an xkb_context, active xkb_keymap, and xkb_state.
-type State struct {
-	lib    *xkbLib
-	ctx    uintptr
-	keymap uintptr
-	state  uintptr
+func loadOptionalCompose(x *xkbLib, h uintptr) {
+	syms := []struct {
+		fn   any
+		name string
+	}{
+		{&x.composeTableNewLocale, "xkb_compose_table_new_from_locale"},
+		{&x.composeTableUnref, "xkb_compose_table_unref"},
+		{&x.composeStateNew, "xkb_compose_state_new"},
+		{&x.composeStateUnref, "xkb_compose_state_unref"},
+		{&x.composeStateFeed, "xkb_compose_state_feed"},
+		{&x.composeStateGetStatus, "xkb_compose_state_get_status"},
+		{&x.composeStateGetUTF8, "xkb_compose_state_get_utf8"},
+		{&x.composeStateGetOneSym, "xkb_compose_state_get_one_sym"},
+		{&x.composeStateReset, "xkb_compose_state_reset"},
+	}
+	addrs := make([]uintptr, len(syms))
+	for i, s := range syms {
+		addr, err := purego.Dlsym(h, s.name)
+		if err != nil || addr == 0 {
+			return
+		}
+		addrs[i] = addr
+	}
+	for i, s := range syms {
+		purego.RegisterFunc(s.fn, addrs[i])
+	}
+	x.hasCompose = true
 }
 
-// New initializes a new XKB context using libxkbcommon.so.0.
+func composeLocaleCandidates() []string {
+	var out []string
+	add := func(loc string) {
+		if loc == "" {
+			return
+		}
+		for _, existing := range out {
+			if existing == loc {
+				return
+			}
+		}
+		out = append(out, loc)
+	}
+	for _, key := range []string{"LC_ALL", "LC_CTYPE", "LANG"} {
+		if v := os.Getenv(key); v != "" {
+			add(v)
+			break
+		}
+	}
+	add("C.UTF-8")
+	add("en_US.UTF-8")
+	add("C")
+	return out
+}
+
+// State owns an xkb_context, active xkb_keymap, xkb_state, and optional compose state.
+type State struct {
+	lib          *xkbLib
+	ctx          uintptr
+	keymap       uintptr
+	state        uintptr
+	composeTable uintptr
+	composeState uintptr
+}
+
+// New initializes a new XKB context using libxkbcommon.so.0, opportunistically
+// initializing locale-based Compose / dead-key state when available.
 func New() (*State, error) {
 	lib, err := loadLib()
 	if err != nil {
@@ -103,13 +195,45 @@ func New() (*State, error) {
 	if ctx == 0 {
 		return nil, fmt.Errorf("wlx/xkb: xkb_context_new failed")
 	}
-	return &State{lib: lib, ctx: ctx}, nil
+	s := &State{lib: lib, ctx: ctx}
+	s.initCompose()
+	return s, nil
 }
 
-// Close releases the underlying xkb_state, xkb_keymap, and xkb_context.
+func (s *State) initCompose() {
+	if !s.lib.hasCompose || s.ctx == 0 {
+		return
+	}
+	for _, loc := range composeLocaleCandidates() {
+		cLoc := cstring(loc)
+		table := s.lib.composeTableNewLocale(s.ctx, &cLoc[0], 0)
+		runtime.KeepAlive(cLoc)
+		if table == 0 {
+			continue
+		}
+		st := s.lib.composeStateNew(table, 0)
+		if st == 0 {
+			s.lib.composeTableUnref(table)
+			continue
+		}
+		s.composeTable = table
+		s.composeState = st
+		return
+	}
+}
+
+// Close releases the underlying compose state/table, xkb_state, xkb_keymap, and xkb_context.
 func (s *State) Close() {
 	if s == nil || s.lib == nil {
 		return
+	}
+	if s.composeState != 0 {
+		s.lib.composeStateUnref(s.composeState)
+		s.composeState = 0
+	}
+	if s.composeTable != 0 {
+		s.lib.composeTableUnref(s.composeTable)
+		s.composeTable = 0
 	}
 	if s.state != 0 {
 		s.lib.stateUnref(s.state)
@@ -130,11 +254,47 @@ func (s *State) Ready() bool {
 	return s != nil && s.state != 0
 }
 
+// HasCompose reports whether locale XKB Compose / dead-key translation is active.
+func (s *State) HasCompose() bool {
+	return s != nil && s.composeState != 0
+}
+
+func (s *State) clearKeymap() {
+	if s == nil || s.lib == nil {
+		return
+	}
+	if s.state != 0 {
+		s.lib.stateUnref(s.state)
+		s.state = 0
+	}
+	if s.keymap != 0 {
+		s.lib.keymapUnref(s.keymap)
+		s.keymap = 0
+	}
+	s.ResetCompose()
+}
+
 // SetKeymap compiles a Wayland XKB_KEYMAP_FORMAT_TEXT_V1 keymap buffer (such as
 // the slice delivered by seat.Handler.KeyboardKeymap) and resets active state.
+// Passing an empty/nil buffer (e.g. WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP) or an
+// invalid keymap always clears any previously installed keymap and compose state.
 func (s *State) SetKeymap(raw []byte) {
-	if s == nil || s.lib == nil || s.ctx == 0 || len(raw) == 0 {
-		return
+	_ = s.SetKeymapErr(raw)
+}
+
+// SetKeymapErr compiles raw as an XKB_KEYMAP_FORMAT_TEXT_V1 keymap, clearing any
+// previously installed keymap, state, and compose sequence first. Passing an
+// empty buffer clears the keymap and returns nil.
+func (s *State) SetKeymapErr(raw []byte) error {
+	if s == nil || s.lib == nil || s.ctx == 0 {
+		if len(raw) == 0 {
+			return nil
+		}
+		return fmt.Errorf("wlx/xkb: state is closed")
+	}
+	s.clearKeymap()
+	if len(raw) == 0 {
+		return nil
 	}
 	buf := raw
 	if buf[len(buf)-1] != 0 {
@@ -144,21 +304,63 @@ func (s *State) SetKeymap(raw []byte) {
 	km := s.lib.keymapNewFromStr(s.ctx, &buf[0], formatTextV1, 0)
 	runtime.KeepAlive(buf)
 	if km == 0 {
-		return
+		return fmt.Errorf("wlx/xkb: xkb_keymap_new_from_string failed")
 	}
 	st := s.lib.stateNew(km)
 	if st == 0 {
 		s.lib.keymapUnref(km)
-		return
-	}
-	if s.state != 0 {
-		s.lib.stateUnref(s.state)
-	}
-	if s.keymap != 0 {
-		s.lib.keymapUnref(s.keymap)
+		return fmt.Errorf("wlx/xkb: xkb_state_new failed")
 	}
 	s.keymap = km
 	s.state = st
+	return nil
+}
+
+// ResetCompose clears any in-progress XKB Compose / dead-key sequence.
+func (s *State) ResetCompose() {
+	if s == nil || s.lib == nil || s.composeState == 0 {
+		return
+	}
+	s.lib.composeStateReset(s.composeState)
+}
+
+// ComposeFeed feeds an XKB keysym into the compose state machine.
+// Modifier keysyms and other ignored keysyms return ComposeNothing without
+// disrupting an active sequence. When a sequence completes or cancels, the
+// compose state is reset after reading the result.
+func (s *State) ComposeFeed(sym uint32) (status ComposeStatus, text string, composedSym uint32) {
+	if s == nil || s.lib == nil || s.composeState == 0 || sym == 0 {
+		return ComposeNothing, "", 0
+	}
+	if s.lib.composeStateFeed(s.composeState, sym) == xkbComposeFeedIgnored {
+		return ComposeNothing, "", 0
+	}
+	switch s.lib.composeStateGetStatus(s.composeState) {
+	case xkbComposeStatusComposing:
+		return ComposeComposing, "", 0
+	case xkbComposeStatusComposed:
+		var buf [32]byte
+		n := int(s.lib.composeStateGetUTF8(s.composeState, &buf[0], uintptr(len(buf))))
+		if n > 0 {
+			if n < len(buf) {
+				text = string(buf[:n])
+			} else {
+				big := make([]byte, n+1)
+				written := int(s.lib.composeStateGetUTF8(s.composeState, &big[0], uintptr(len(big))))
+				if written > 0 && written < len(big) {
+					text = string(big[:written])
+				}
+			}
+		}
+		composedSym = s.lib.composeStateGetOneSym(s.composeState)
+		s.lib.composeStateReset(s.composeState)
+		return ComposeComposed, text, composedSym
+	case xkbComposeStatusCancelled:
+		s.lib.composeStateReset(s.composeState)
+		return ComposeCancelled, "", 0
+	default:
+		return ComposeNothing, "", 0
+	}
 }
 
 // UpdateModifiers applies a wl_keyboard.modifiers update to the XKB state.

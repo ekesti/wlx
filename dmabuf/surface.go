@@ -14,21 +14,40 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+var (
+	// ErrSlotOwnership is returned when a Slot is nil, belongs to a different
+	// Surface, or does not match the Surface's synchronization mode.
+	ErrSlotOwnership = errors.New("wlx/dmabuf: slot does not belong to this surface")
+	// ErrSlotBusy is returned by Present when a Slot is already submitted or
+	// still owned by the compositor.
+	ErrSlotBusy = errors.New("wlx/dmabuf: slot is already submitted or busy")
+	// ErrSlotNotAcquired is returned by Present when a Slot has not been
+	// reserved via AcquireWaitSyncFile.
+	ErrSlotNotAcquired = errors.New("wlx/dmabuf: slot is not acquired")
+)
+
 // Slot represents a single GPU-allocated DMA-BUF registered on a Surface.
 type Slot struct {
 	WL core.Buffer
 
 	mu                  sync.Mutex
+	owner               *Surface
+	explicit            bool
 	dmabufFDs           []int // distinct backing DMA-BUF FDs (implicit sync)
 	releaseTL           *Timeline
 	pendingReleasePoint uint64
+	pendingAcquirePoint uint64
 	acquired            bool
+	submitted           bool
 	busy                bool
 	destroyed           bool
 }
 
 // Busy reports whether the compositor still owns this slot under implicit sync.
 func (sl *Slot) Busy() bool {
+	if sl == nil {
+		return false
+	}
 	sl.mu.Lock()
 	defer sl.mu.Unlock()
 	return sl.busy
@@ -76,30 +95,79 @@ func NewSurface(surf core.Surface, dm wp.LinuxDmabufV1, syncMgr wp.LinuxDrmSynco
 }
 
 // ExplicitSync reports whether this surface uses wp_linux_drm_syncobj_v1.
-func (s *Surface) ExplicitSync() bool { return s.explicit }
+func (s *Surface) ExplicitSync() bool { return s != nil && s.explicit }
 
-// RegisterSlot wraps a multi-plane DMA-BUF as a wl_buffer and sets up its
-// per-slot synchronization state (dedicated release timeline in explicit mode,
-// or dup'd primary FD + wl_buffer.release listener in implicit mode).
+// RegisterSlot wraps a multi-plane DMA-BUF as a wl_buffer via recoverable async
+// import (CreateBuffer) and sets up its per-slot synchronization state
+// (dedicated release timeline in explicit mode, or dup'd primary FD +
+// wl_buffer.release listener in implicit mode).
 func (s *Surface) RegisterSlot(desc BufferDesc) (*Slot, error) {
+	if s == nil {
+		return nil, wlx.ErrDestroyed
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, wlx.ErrDestroyed
+	}
+	dm := s.dm
+	s.mu.Unlock()
+
+	wlBuf, err := CreateBuffer(dm, desc)
+	if err != nil {
+		return nil, err
+	}
+	sl, err := s.registerBufferSlot(wlBuf, desc)
+	if err != nil {
+		_ = wlBuf.Destroy()
+		return nil, err
+	}
+	return sl, nil
+}
+
+// RegisterSlotImmed is like RegisterSlot, but uses roundtrip-free
+// CreateBufferImmed (requires zwp_linux_dmabuf_v1 >= 2). Nonfatal compositor
+// import failures are not reported by this path.
+func (s *Surface) RegisterSlotImmed(desc BufferDesc) (*Slot, error) {
+	if s == nil {
+		return nil, wlx.ErrDestroyed
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, wlx.ErrDestroyed
+	}
+	dm := s.dm
+	s.mu.Unlock()
+
+	wlBuf, err := CreateBufferImmed(dm, desc)
+	if err != nil {
+		return nil, err
+	}
+	sl, err := s.registerBufferSlot(wlBuf, desc)
+	if err != nil {
+		_ = wlBuf.Destroy()
+		return nil, err
+	}
+	return sl, nil
+}
+
+func (s *Surface) registerBufferSlot(wlBuf core.Buffer, desc BufferDesc) (*Slot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, wlx.ErrDestroyed
 	}
-	wlBuf, err := CreateBufferImmed(s.dm, desc)
-	if err != nil {
-		return nil, err
-	}
 
 	sl := &Slot{
-		WL: wlBuf,
+		WL:       wlBuf,
+		owner:    s,
+		explicit: s.explicit,
 	}
 
 	if s.explicit {
 		relTL, err := NewTimeline(s.node, s.syncMgr)
 		if err != nil {
-			_ = wlBuf.Destroy()
 			return nil, err
 		}
 		sl.releaseTL = relTL
@@ -128,7 +196,6 @@ func (s *Surface) RegisterSlot(desc BufferDesc) (*Slot, error) {
 			for _, f := range sl.dmabufFDs {
 				_ = unix.Close(f)
 			}
-			_ = wlBuf.Destroy()
 			return nil, fmt.Errorf("wlx/dmabuf: dup plane %d fd: %w", i, err)
 		}
 		sl.dmabufFDs = append(sl.dmabufFDs, dupFD)
@@ -136,7 +203,10 @@ func (s *Surface) RegisterSlot(desc BufferDesc) (*Slot, error) {
 	wlBuf.SetListener(core.BufferListener{
 		Release: func() {
 			sl.mu.Lock()
-			sl.busy = false
+			if !sl.destroyed {
+				sl.busy = false
+				sl.submitted = false
+			}
 			sl.mu.Unlock()
 		},
 	})
@@ -170,10 +240,28 @@ func pollDMABufWriteReady(fds []int) (bool, error) {
 	}
 }
 
+func (s *Surface) validateSlotLocked(sl *Slot, explicit bool, acqTL *Timeline) error {
+	if sl.destroyed {
+		return wlx.ErrDestroyed
+	}
+	if sl.owner != s {
+		return ErrSlotOwnership
+	}
+	if sl.explicit != explicit || (explicit && (sl.releaseTL == nil || acqTL == nil)) {
+		return fmt.Errorf("%w: synchronization mode mismatch", ErrSlotOwnership)
+	}
+	return nil
+}
+
 // AcquireWaitSyncFile reserves sl for the next frame and optionally returns a
 // Linux sync_file FD (caller must close) that the GPU must wait on before
 // writing to the buffer. Pass timeout == 0 for a non-blocking poll or < 0 to
 // wait indefinitely (explicit sync).
+//
+// In explicit sync mode, the returned sync_file merges BOTH the compositor's
+// release point and the slot's previous producer acquire point (via
+// SYNC_IOC_MERGE) so a subsequent GPU submission cannot overwrite the buffer
+// even if the compositor discarded the previous frame early.
 //
 // Returns (fd, ready, err):
 //   - ready == false means sl is still owned by the compositor or another
@@ -182,32 +270,79 @@ func pollDMABufWriteReady(fds []int) (bool, error) {
 //
 // After a ready == true return, the caller owns sl until Present or CancelAcquire.
 func (s *Surface) AcquireWaitSyncFile(sl *Slot, timeout time.Duration) (int, bool, error) {
+	if s == nil {
+		return -1, false, wlx.ErrDestroyed
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return -1, false, wlx.ErrDestroyed
+	}
+	explicit := s.explicit
+	acqTL := s.acquireTL
+	s.mu.Unlock()
+
+	if sl == nil {
+		return -1, false, fmt.Errorf("%w: nil slot", ErrSlotOwnership)
+	}
+
 	sl.mu.Lock()
 	defer sl.mu.Unlock()
 
-	if sl.destroyed {
-		return -1, false, wlx.ErrDestroyed
+	if err := s.validateSlotLocked(sl, explicit, acqTL); err != nil {
+		return -1, false, err
 	}
 	if sl.acquired {
 		return -1, false, nil
 	}
 
-	if s.explicit {
-		if sl.pendingReleasePoint == 0 {
+	if explicit {
+		if sl.pendingReleasePoint == 0 && sl.pendingAcquirePoint == 0 {
 			sl.acquired = true
+			sl.submitted = false
 			return -1, true, nil
 		}
-		fd, err := sl.releaseTL.ExportReleaseSyncFile(sl.pendingReleasePoint, timeout)
-		if err != nil {
-			if IsTimeout(err) {
-				return -1, false, nil
+		relFD := -1
+		if sl.pendingReleasePoint != 0 {
+			var err error
+			relFD, err = sl.releaseTL.ExportReleaseSyncFile(sl.pendingReleasePoint, timeout)
+			if err != nil {
+				if IsTimeout(err) {
+					return -1, false, nil
+				}
+				return -1, false, err
 			}
-			return -1, false, err
 		}
-		// Keep sl.pendingReleasePoint intact until Present overwrites it so
-		// CancelAcquire preserves the release dependency across cancelled frames.
+		waitFD := relFD
+		if sl.pendingAcquirePoint != 0 {
+			acqFD, err := acqTL.ExportPointSyncFile(sl.pendingAcquirePoint, 0)
+			if err != nil {
+				if relFD >= 0 {
+					_ = unix.Close(relFD)
+				}
+				if IsTimeout(err) {
+					return -1, false, nil
+				}
+				return -1, false, err
+			}
+			if waitFD < 0 {
+				waitFD = acqFD
+			} else {
+				merged, merr := MergeSyncFiles(waitFD, acqFD)
+				_ = unix.Close(waitFD)
+				_ = unix.Close(acqFD)
+				if merr != nil {
+					return -1, false, merr
+				}
+				waitFD = merged
+			}
+		}
+		// Keep pendingReleasePoint and pendingAcquirePoint intact until Present
+		// overwrites them so CancelAcquire preserves both dependencies across
+		// cancelled frames.
 		sl.acquired = true
-		return fd, true, nil
+		sl.submitted = false
+		return waitFD, true, nil
 	}
 
 	if sl.busy {
@@ -229,6 +364,7 @@ func (s *Surface) AcquireWaitSyncFile(sl *Slot, timeout time.Duration) (int, boo
 					return -1, false, nil
 				}
 				sl.acquired = true
+				sl.submitted = false
 				return -1, true, nil
 			}
 			return -1, false, err
@@ -246,37 +382,54 @@ func (s *Surface) AcquireWaitSyncFile(sl *Slot, timeout time.Duration) (int, boo
 		mergedFD = next
 	}
 	sl.acquired = true
+	sl.submitted = false
 	return mergedFD, true, nil
 }
 
 // CancelAcquire relinquishes an acquired slot without presenting it, preserving
-// any prior explicit release dependency.
+// any prior explicit release and producer acquire dependencies.
 func (s *Surface) CancelAcquire(sl *Slot) {
-	if sl == nil {
+	if s == nil || sl == nil {
 		return
 	}
 	sl.mu.Lock()
-	sl.acquired = false
+	if sl.owner == s && !sl.destroyed {
+		sl.acquired = false
+	}
 	sl.mu.Unlock()
 }
 
 // Present attaches sl to the surface, wires acquire/release synchronization,
 // damages the full surface area, and commits.
+// sl must belong to s, have been reserved with AcquireWaitSyncFile, and not be
+// destroyed or already submitted.
 // acquireSyncFileFD is an optional Linux sync_file FD signaled when GPU rendering
 // finishes (-1 if already idle/CPU-synchronized). Caller retains ownership of
 // acquireSyncFileFD and should close it after Present returns.
 func (s *Surface) Present(sl *Slot, width, height int32, acquireSyncFileFD int) error {
+	if s == nil {
+		return wlx.ErrDestroyed
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return wlx.ErrDestroyed
 	}
+	if sl == nil {
+		return fmt.Errorf("%w: nil slot", ErrSlotOwnership)
+	}
 
 	sl.mu.Lock()
 	defer sl.mu.Unlock()
 
-	if sl.destroyed {
-		return wlx.ErrDestroyed
+	if err := s.validateSlotLocked(sl, s.explicit, s.acquireTL); err != nil {
+		return err
+	}
+	if sl.submitted || sl.busy {
+		return ErrSlotBusy
+	}
+	if !sl.acquired {
+		return ErrSlotNotAcquired
 	}
 
 	// Execute all fallible kernel sync ioctls BEFORE queuing any Wayland
@@ -333,23 +486,29 @@ func (s *Surface) Present(sl *Slot, width, height int32, acquireSyncFileFD int) 
 		return err
 	}
 	sl.acquired = false
+	sl.submitted = true
 	if s.explicit {
 		sl.pendingReleasePoint = relPt
+		sl.pendingAcquirePoint = acqPt
 	}
 	return nil
 }
 
 // DestroySlot releases the Wayland buffer and per-slot sync resources.
+// Slots belonging to a different Surface are ignored.
 func (s *Surface) DestroySlot(sl *Slot) {
-	if sl == nil {
+	if s == nil || sl == nil {
 		return
 	}
 	sl.mu.Lock()
-	if sl.destroyed {
+	if sl.destroyed || sl.owner != s {
 		sl.mu.Unlock()
 		return
 	}
 	sl.destroyed = true
+	sl.acquired = false
+	sl.submitted = false
+	sl.busy = false
 	wlBuf := sl.WL
 	sl.WL = core.Buffer{}
 	relTL := sl.releaseTL

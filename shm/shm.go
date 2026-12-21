@@ -22,24 +22,30 @@ var ErrBusy = errors.New("wlx/shm: all ring buffers are busy")
 
 // Pool is a growable memfd-backed wl_shm_pool.
 type Pool struct {
-	fd   int
-	mem  []byte
-	pool core.ShmPool
+	fd       int
+	fileSize int
+	mem      []byte
+	pool     core.ShmPool
 }
 
-// NewPool allocates an anonymous memfd of size bytes, mmaps it read/write,
-// and creates a Wayland wl_shm_pool on shm.
+// NewPool allocates an anonymous memfd of size bytes, seals it against
+// shrinking (F_SEAL_SHRINK) before sharing with the compositor, mmaps it
+// read/write, and creates a Wayland wl_shm_pool on shm.
 func NewPool(shm core.Shm, size int) (*Pool, error) {
 	if size <= 0 || size > math.MaxInt32 {
 		return nil, fmt.Errorf("wlx/shm: invalid pool size %d", size)
 	}
-	fd, err := unix.MemfdCreate("wlx-shm", unix.MFD_CLOEXEC)
+	fd, err := unix.MemfdCreate("wlx-shm", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
 	if err != nil {
 		return nil, fmt.Errorf("wlx/shm: memfd_create: %w", err)
 	}
 	if err := unix.Ftruncate(fd, int64(size)); err != nil {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("wlx/shm: ftruncate(%d): %w", size, err)
+	}
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_ADD_SEALS, unix.F_SEAL_SHRINK); err != nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("wlx/shm: fcntl(F_ADD_SEALS, F_SEAL_SHRINK): %w", err)
 	}
 	mem, err := unix.Mmap(fd, 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
@@ -52,7 +58,7 @@ func NewPool(shm core.Shm, size int) (*Pool, error) {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("wlx/shm: wl_shm.create_pool: %w", err)
 	}
-	return &Pool{fd: fd, mem: mem, pool: wlPool}, nil
+	return &Pool{fd: fd, fileSize: size, mem: mem, pool: wlPool}, nil
 }
 
 // Bytes returns the mapped backing memory of the pool.
@@ -64,24 +70,36 @@ func (p *Pool) Size() int { return len(p.mem) }
 
 // Resize grows the pool to newSize bytes. Per Wayland spec, a wl_shm_pool can
 // only grow; calling Resize with newSize <= Size() is a no-op.
+// If the protocol resize fails, the previous mapping and published Size()
+// remain intact so callers can safely continue using the pool or retry.
 func (p *Pool) Resize(newSize int) error {
+	if p == nil || p.fd < 0 || p.pool.IsZero() {
+		return wlx.ErrDestroyed
+	}
 	if newSize <= len(p.mem) {
 		return nil
 	}
 	if newSize > math.MaxInt32 {
 		return fmt.Errorf("wlx/shm: pool size %d exceeds int32", newSize)
 	}
-	if err := unix.Ftruncate(p.fd, int64(newSize)); err != nil {
-		return fmt.Errorf("wlx/shm: ftruncate(%d): %w", newSize, err)
+	if newSize > p.fileSize {
+		if err := unix.Ftruncate(p.fd, int64(newSize)); err != nil {
+			return fmt.Errorf("wlx/shm: ftruncate(%d): %w", newSize, err)
+		}
+		p.fileSize = newSize
 	}
 	mem, err := unix.Mmap(p.fd, 0, newSize, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
 		return fmt.Errorf("wlx/shm: remap(%d): %w", newSize, err)
 	}
-	_ = unix.Munmap(p.mem)
-	p.mem = mem
 	if err := p.pool.Resize(int32(newSize)); err != nil {
+		_ = unix.Munmap(mem)
 		return fmt.Errorf("wlx/shm: wl_shm_pool.resize: %w", err)
+	}
+	old := p.mem
+	p.mem = mem
+	if old != nil {
+		_ = unix.Munmap(old)
 	}
 	return nil
 }
@@ -107,6 +125,7 @@ func (p *Pool) Close() error {
 	if p.fd >= 0 {
 		err := unix.Close(p.fd)
 		p.fd = -1
+		p.fileSize = 0
 		return err
 	}
 	return nil
@@ -203,8 +222,17 @@ func NewRing(shm core.Shm, maxSlots int) *Ring {
 	return &Ring{shm: shm, maxSlots: maxSlots}
 }
 
+func (r *Ring) maxTotalSlots() int {
+	if r.maxSlots > math.MaxInt/2 {
+		return math.MaxInt
+	}
+	return r.maxSlots * 2
+}
+
 // Acquire reserves an idle Buffer matching (width, height, format), creating one
-// up to maxSlots if needed. Returns nil if all slots are currently busy or in use.
+// up to maxSlots active slots (and 2*maxSlots total live slots including retired
+// buffers still awaiting wl_buffer.release) if needed. Returns nil if the ring
+// budget is currently exhausted.
 //
 // After drawing into buf.Pixels() and attaching buf.WL to a wl_surface, call
 // MarkCommitted(buf) right before wl_surface.commit so compositor ownership is
@@ -238,6 +266,7 @@ func (r *Ring) Acquire(width, height int32, format uint32) (*Buffer, error) {
 		}
 		kept = append(kept, b)
 	}
+	clear(r.slots[len(kept):])
 	r.slots = kept
 
 	// Look for an idle matching buffer.
@@ -253,7 +282,10 @@ func (r *Ring) Acquire(width, height int32, format uint32) (*Buffer, error) {
 		}
 	}
 
-	if activeCount >= r.maxSlots {
+	// Bound both active-generation slots and total live slots across retired +
+	// active generations so rapid resizes with unreleased buffers apply
+	// backpressure instead of leaking pools, mappings, and FDs.
+	if activeCount >= r.maxSlots || len(r.slots) >= r.maxTotalSlots() {
 		return nil, nil
 	}
 
@@ -327,7 +359,9 @@ func (r *Ring) Cancel(b *Buffer) {
 func (r *Ring) removeAndDestroyLocked(b *Buffer) {
 	for i, s := range r.slots {
 		if s == b {
-			r.slots = append(r.slots[:i], r.slots[i+1:]...)
+			copy(r.slots[i:], r.slots[i+1:])
+			r.slots[len(r.slots)-1] = nil
+			r.slots = r.slots[:len(r.slots)-1]
 			break
 		}
 	}
@@ -390,6 +424,13 @@ func (r *Ring) PresentOffset(surface core.Surface, pix []byte, stride, width, he
 	if buf == nil {
 		return ErrBusy
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			r.Cancel(buf)
+		}
+	}()
+
 	dst := buf.Pixels()
 	if stride == rowBytes {
 		copy(dst[:rowBytes*height], pix[:rowBytes*height])
@@ -404,33 +445,45 @@ func (r *Ring) PresentOffset(surface core.Surface, pix []byte, stride, width, he
 
 	surfVer := surface.Version()
 	if (offX != 0 || offY != 0) && surfVer >= 5 {
-		_ = surface.Attach(buf.WL, 0, 0)
-		_ = surface.Offset(int32(offX), int32(offY))
+		if err := surface.Attach(buf.WL, 0, 0); err != nil {
+			return err
+		}
+		if err := surface.Offset(int32(offX), int32(offY)); err != nil {
+			return err
+		}
 	} else {
-		_ = surface.Attach(buf.WL, int32(offX), int32(offY))
+		if err := surface.Attach(buf.WL, int32(offX), int32(offY)); err != nil {
+			return err
+		}
 	}
 	if surfVer >= 4 {
 		if len(damage) == 0 {
-			_ = surface.DamageBuffer(0, 0, int32(width), int32(height))
+			if err := surface.DamageBuffer(0, 0, int32(width), int32(height)); err != nil {
+				return err
+			}
 		} else {
 			for _, rect := range damage {
 				if rect.Empty() {
 					continue
 				}
-				_ = surface.DamageBuffer(int32(rect.Min.X), int32(rect.Min.Y), int32(rect.Dx()), int32(rect.Dy()))
+				if err := surface.DamageBuffer(int32(rect.Min.X), int32(rect.Min.Y), int32(rect.Dx()), int32(rect.Dy())); err != nil {
+					return err
+				}
 			}
 		}
 	} else {
 		// wl_surface.damage expects surface-local coordinates, while damage rects
 		// are in buffer pixels; emit full-surface damage so HiDPI v3 surfaces
 		// never drop updates outside surface bounds.
-		_ = surface.Damage(0, 0, math.MaxInt32, math.MaxInt32)
+		if err := surface.Damage(0, 0, math.MaxInt32, math.MaxInt32); err != nil {
+			return err
+		}
 	}
 	r.MarkCommitted(buf)
 	if err := surface.Commit(); err != nil {
-		r.Cancel(buf)
 		return err
 	}
+	committed = true
 	return nil
 }
 
@@ -451,6 +504,7 @@ func (r *Ring) Close() {
 			destroyBufferLocked(b)
 		}
 	}
+	clear(r.slots[len(kept):])
 	r.slots = kept
 	r.mu.Unlock()
 }

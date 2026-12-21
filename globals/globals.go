@@ -43,6 +43,17 @@ type Globals struct {
 	Activation         xdg.ActivationV1
 	ExporterV2         xdg.ExporterV2
 	LayerShell         wlr.LayerShellV1
+
+	compositorName      uint32
+	subcompositorName   uint32
+	shmName             uint32
+	xdgWmBaseName       uint32
+	decorationMgrName   uint32
+	fractionalScaleName uint32
+	viewporterName      uint32
+	activationName      uint32
+	exporterV2Name      uint32
+	layerShellName      uint32
 }
 
 // Bind creates a wl_registry listener, delegates advertisements to handlers first,
@@ -92,6 +103,7 @@ func Bind(conn wlx.Transport, handlers ...Handler) (*Globals, error) {
 	reg.SetListener(core.RegistryListener{
 		Global: g.handleGlobal,
 		GlobalRemove: func(name uint32) {
+			g.handleGlobalRemove(name)
 			for _, rh := range g.removers {
 				rh.HandleGlobalRemove(name)
 			}
@@ -127,27 +139,32 @@ func (g *Globals) handleGlobal(name uint32, iface string, ver uint32) {
 		if g.Compositor.IsZero() {
 			if obj, err := g.Registry.Bind(name, &core.CompositorInterface, wlx.ClampVersion(g.conn, &core.CompositorInterface, ver, 6)); err == nil {
 				g.Compositor = core.CompositorFromObject(obj)
+				g.compositorName = name
 			}
 		}
 	case core.SubcompositorInterface.Name:
 		if g.Subcompositor.IsZero() {
 			if obj, err := g.Registry.Bind(name, &core.SubcompositorInterface, 1); err == nil {
 				g.Subcompositor = core.SubcompositorFromObject(obj)
+				g.subcompositorName = name
 			}
 		}
 	case core.ShmInterface.Name:
 		if g.Shm.IsZero() {
 			if obj, err := g.Registry.Bind(name, &core.ShmInterface, 1); err == nil {
 				g.Shm = core.ShmFromObject(obj)
+				g.shmName = name
 			}
 		}
 	case xdg.WmBaseInterface.Name:
 		if g.XdgWmBase.IsZero() {
 			if obj, err := g.Registry.Bind(name, &xdg.WmBaseInterface, wlx.ClampVersion(g.conn, &xdg.WmBaseInterface, ver, 6)); err == nil {
-				g.XdgWmBase = xdg.WmBaseFromObject(obj)
-				g.XdgWmBase.SetListener(xdg.WmBaseListener{
+				wm := xdg.WmBaseFromObject(obj)
+				g.XdgWmBase = wm
+				g.xdgWmBaseName = name
+				wm.SetListener(xdg.WmBaseListener{
 					Ping: func(serial uint32) {
-						_ = g.XdgWmBase.Pong(serial)
+						_ = wm.Pong(serial)
 						_ = g.conn.TryFlush()
 					},
 				})
@@ -157,37 +174,111 @@ func (g *Globals) handleGlobal(name uint32, iface string, ver uint32) {
 		if g.DecorationMgr.IsZero() {
 			if obj, err := g.Registry.Bind(name, &xdg.DecorationManagerV1Interface, 1); err == nil {
 				g.DecorationMgr = xdg.DecorationManagerV1FromObject(obj)
+				g.decorationMgrName = name
 			}
 		}
 	case wp.FractionalScaleManagerV1Interface.Name:
 		if g.FractionalScaleMgr.IsZero() {
 			if obj, err := g.Registry.Bind(name, &wp.FractionalScaleManagerV1Interface, 1); err == nil {
 				g.FractionalScaleMgr = wp.FractionalScaleManagerV1FromObject(obj)
+				g.fractionalScaleName = name
 			}
 		}
 	case wp.ViewporterInterface.Name:
 		if g.Viewporter.IsZero() {
 			if obj, err := g.Registry.Bind(name, &wp.ViewporterInterface, 1); err == nil {
 				g.Viewporter = wp.ViewporterFromObject(obj)
+				g.viewporterName = name
 			}
 		}
 	case xdg.ActivationV1Interface.Name:
 		if g.Activation.IsZero() {
 			if obj, err := g.Registry.Bind(name, &xdg.ActivationV1Interface, 1); err == nil {
 				g.Activation = xdg.ActivationV1FromObject(obj)
+				g.activationName = name
 			}
 		}
 	case xdg.ExporterV2Interface.Name:
 		if g.ExporterV2.IsZero() {
 			if obj, err := g.Registry.Bind(name, &xdg.ExporterV2Interface, 1); err == nil {
 				g.ExporterV2 = xdg.ExporterV2FromObject(obj)
+				g.exporterV2Name = name
 			}
 		}
 	case wlr.LayerShellV1Interface.Name:
 		if g.LayerShell.IsZero() {
 			if obj, err := g.Registry.Bind(name, &wlr.LayerShellV1Interface, wlx.ClampVersion(g.conn, &wlr.LayerShellV1Interface, ver, 4)); err == nil {
 				g.LayerShell = wlr.LayerShellV1FromObject(obj)
+				g.layerShellName = name
 			}
 		}
+	}
+}
+
+func (g *Globals) handleGlobalRemove(name uint32) {
+	switch {
+	case !g.Compositor.IsZero() && g.compositorName == name:
+		if g.Compositor.Version() >= 7 {
+			_ = g.Compositor.Release()
+		} else {
+			g.Compositor.DestroyProxy()
+		}
+		g.Compositor = core.Compositor{}
+		g.compositorName = 0
+
+	case !g.Subcompositor.IsZero() && g.subcompositorName == name:
+		_ = g.Subcompositor.Destroy()
+		g.Subcompositor = core.Subcompositor{}
+		g.subcompositorName = 0
+
+	case !g.Shm.IsZero() && g.shmName == name:
+		if g.Shm.Version() >= 2 {
+			_ = g.Shm.Release()
+		} else {
+			g.Shm.DestroyProxy()
+		}
+		g.Shm = core.Shm{}
+		g.shmName = 0
+
+	case !g.XdgWmBase.IsZero() && g.xdgWmBaseName == name:
+		// Retire locally instead of sending xdg_wm_base.destroy so any still-live
+		// xdg_surface children do not trigger XDG_WM_BASE_ERROR_DEFUNCT_SURFACES.
+		g.XdgWmBase.DestroyProxy()
+		g.XdgWmBase = xdg.WmBase{}
+		g.xdgWmBaseName = 0
+
+	case !g.DecorationMgr.IsZero() && g.decorationMgrName == name:
+		_ = g.DecorationMgr.Destroy()
+		g.DecorationMgr = xdg.DecorationManagerV1{}
+		g.decorationMgrName = 0
+
+	case !g.FractionalScaleMgr.IsZero() && g.fractionalScaleName == name:
+		_ = g.FractionalScaleMgr.Destroy()
+		g.FractionalScaleMgr = wp.FractionalScaleManagerV1{}
+		g.fractionalScaleName = 0
+
+	case !g.Viewporter.IsZero() && g.viewporterName == name:
+		_ = g.Viewporter.Destroy()
+		g.Viewporter = wp.Viewporter{}
+		g.viewporterName = 0
+
+	case !g.Activation.IsZero() && g.activationName == name:
+		_ = g.Activation.Destroy()
+		g.Activation = xdg.ActivationV1{}
+		g.activationName = 0
+
+	case !g.ExporterV2.IsZero() && g.exporterV2Name == name:
+		_ = g.ExporterV2.Destroy()
+		g.ExporterV2 = xdg.ExporterV2{}
+		g.exporterV2Name = 0
+
+	case !g.LayerShell.IsZero() && g.layerShellName == name:
+		if g.LayerShell.Version() >= 3 {
+			_ = g.LayerShell.Destroy()
+		} else {
+			g.LayerShell.DestroyProxy()
+		}
+		g.LayerShell = wlr.LayerShellV1{}
+		g.layerShellName = 0
 	}
 }

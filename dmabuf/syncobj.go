@@ -474,32 +474,45 @@ func (t *Timeline) NextPoint() uint64 {
 }
 
 // Handle returns the underlying kernel SyncobjHandle.
-func (t *Timeline) Handle() SyncobjHandle { return t.handle }
+func (t *Timeline) Handle() SyncobjHandle {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.handle
+}
 
 // AttachSyncFile imports a Vulkan-exported SYNC_FD into a newly allocated
 // timeline point on t, ready to pass to SetAcquirePoint.
 func (t *Timeline) AttachSyncFile(syncFileFD int) (uint64, error) {
+	if t == nil {
+		return 0, wlx.ErrDestroyed
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.handle == 0 || t.node == nil {
 		return 0, wlx.ErrDestroyed
 	}
-	pt := t.NextPoint()
 	if err := t.node.ImportSyncFile(t.scratch, syncFileFD); err != nil {
 		return 0, err
 	}
+	pt := t.NextPoint()
 	if err := t.node.Transfer(t.handle, pt, t.scratch, 0); err != nil {
 		return 0, err
 	}
 	return pt, nil
 }
 
-// ExportReleaseSyncFile waits up to timeout until the compositor has
-// materialized a fence at point (using SyncobjWaitAvailable so it does not
-// stall for GPU execution), then exports a Linux sync_file FD ready for Vulkan
-// vkImportSemaphoreFdKHR. Pass timeout == 0 to poll immediately or < 0 to wait
+// ExportPointSyncFile waits up to timeout until a fence is materialized at point
+// (using SyncobjWaitAvailable so it does not stall for GPU execution), then
+// exports a Linux sync_file FD ready for Vulkan vkImportSemaphoreFdKHR or
+// SYNC_IOC_MERGE. Pass timeout == 0 to poll immediately or < 0 to wait
 // indefinitely.
-func (t *Timeline) ExportReleaseSyncFile(point uint64, timeout time.Duration) (int, error) {
+func (t *Timeline) ExportPointSyncFile(point uint64, timeout time.Duration) (int, error) {
+	if t == nil {
+		return -1, wlx.ErrDestroyed
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.handle == 0 || t.node == nil {
@@ -514,6 +527,15 @@ func (t *Timeline) ExportReleaseSyncFile(point uint64, timeout time.Duration) (i
 		return -1, err
 	}
 	return t.node.ExportSyncFile(t.scratch)
+}
+
+// ExportReleaseSyncFile waits up to timeout until the compositor has
+// materialized a fence at point (using SyncobjWaitAvailable so it does not
+// stall for GPU execution), then exports a Linux sync_file FD ready for Vulkan
+// vkImportSemaphoreFdKHR. Pass timeout == 0 to poll immediately or < 0 to wait
+// indefinitely.
+func (t *Timeline) ExportReleaseSyncFile(point uint64, timeout time.Duration) (int, error) {
+	return t.ExportPointSyncFile(point, timeout)
 }
 
 // SetAcquirePoint sets (t, point) as the acquire point on syncSurf.

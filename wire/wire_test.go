@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -784,20 +786,21 @@ func TestWireMalformedInputsNeverPanicOrLeakFDs(t *testing.T) {
 	before := countOpenFDs()
 
 	cases := []struct {
-		name string
-		raw  []byte
-		fd   bool
+		name      string
+		raw       []byte
+		fd        bool
+		closePeer bool
 	}{
-		{"size_too_small", []byte{1, 0, 0, 0, 0, 0, 4, 0}, false},
-		{"size_unaligned", []byte{1, 0, 0, 0, 0, 0, 10, 0, 0, 0}, false},
-		{"unknown_object", buildWireMsg(999, 0, nil), false},
-		{"bad_opcode", buildWireMsg(2, 99, nil), false},
-		{"truncated_string", buildWireMsg(2, 0, []byte{1, 0, 0, 0, 20, 0, 0, 0, 'a', 'b', 'c', 0}), false},
-		{"missing_nul_string", buildWireMsg(2, 0, []byte{1, 0, 0, 0, 4, 0, 0, 0, 'a', 'b', 'c', 'd', 1, 0, 0, 0}), false},
-		{"trailing_garbage", buildWireMsg(2, 1, []byte{1, 0, 0, 0, 2, 0, 0, 0}), false},
-		{"invalid_server_new_id", buildWireMsg(3, 0, []byte{5, 0, 0, 0}), false},
-		{"missing_fd", buildWireMsg(4, 0, []byte{1, 0, 0, 0, 4, 0, 0, 0}), false},
-		{"truncated_after_fd", buildWireMsg(4, 0, []byte{1, 0, 0, 0}), true},
+		{"size_too_small", []byte{1, 0, 0, 0, 0, 0, 4, 0}, false, false},
+		{"size_unaligned", []byte{1, 0, 0, 0, 0, 0, 10, 0, 0, 0}, false, false},
+		{"unknown_object", buildWireMsg(999, 0, nil), false, false},
+		{"bad_opcode", buildWireMsg(2, 99, nil), false, false},
+		{"truncated_string", buildWireMsg(2, 0, []byte{1, 0, 0, 0, 20, 0, 0, 0, 'a', 'b', 'c', 0}), false, false},
+		{"missing_nul_string", buildWireMsg(2, 0, []byte{1, 0, 0, 0, 4, 0, 0, 0, 'a', 'b', 'c', 'd', 1, 0, 0, 0}), false, false},
+		{"trailing_garbage", buildWireMsg(2, 1, []byte{1, 0, 0, 0, 2, 0, 0, 0}), false, false},
+		{"invalid_server_new_id", buildWireMsg(3, 0, []byte{5, 0, 0, 0}), false, false},
+		{"missing_fd_on_eof", buildWireMsg(4, 0, []byte{1, 0, 0, 0, 4, 0, 0, 0}), false, true},
+		{"truncated_after_fd", buildWireMsg(4, 0, []byte{1, 0, 0, 0}), true, false},
 	}
 
 	for _, tc := range cases {
@@ -822,12 +825,19 @@ func TestWireMalformedInputsNeverPanicOrLeakFDs(t *testing.T) {
 		} else {
 			sendRaw(t, fds[1], tc.raw)
 		}
+		peerClosed := false
+		if tc.closePeer {
+			_ = unix.Close(fds[1])
+			peerClosed = true
+		}
 		_ = conn.ReadEvents()
 		if err := conn.DispatchPending(); err == nil {
 			t.Errorf("case %q: expected decode/framing error, got nil", tc.name)
 		}
 		_ = conn.Close()
-		_ = unix.Close(fds[1])
+		if !peerClosed {
+			_ = unix.Close(fds[1])
+		}
 	}
 
 	after := countOpenFDs()
@@ -1041,5 +1051,746 @@ func TestWireConcurrentLiveRoundtrips(t *testing.T) {
 		case <-deadline:
 			t.Fatalf("concurrent Roundtrip hung: only %d of %d returned", i, n)
 		}
+	}
+}
+
+// TestWireUnhandledNewIDDestroyedAndCleanedUp verifies finding #32/#33 on wire:
+// when an event carrying a server-created new_id targets an object with a nil
+// handler, wire sends its protocol destructor, marks it zombie so follow-up
+// events drain cleanly, and does not leave a live orphan.
+func TestWireUnhandledNewIDDestroyedAndCleanedUp(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	defer unix.Close(fds[1])
+
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		t.Fatalf("ConnectFD: %v", err)
+	}
+	defer conn.Close()
+
+	disp := core.DisplayFromObject(conn.Display())
+	reg, _ := disp.GetRegistry()
+	ddObj, _ := reg.Bind(1, &core.DataDeviceInterface, 3)
+	// Intentionally leave ddObj with nil handler!
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	_, _ = recvRaw(t, fds[1])
+
+	const offerID = 0xFF000001
+	var pNew, pOffer, pSel []byte
+	pNew = binary.LittleEndian.AppendUint32(pNew, offerID)
+	pOffer = appendWireStr(pOffer, "text/plain")
+	pSel = binary.LittleEndian.AppendUint32(pSel, offerID)
+	batch := append(buildWireMsg(ddObj.ID(), 0, pNew), buildWireMsg(offerID, 0, pOffer)...)
+	batch = append(batch, buildWireMsg(ddObj.ID(), 5, pSel)...)
+	sendRaw(t, fds[1], batch)
+
+	if err := conn.ReadEvents(); err != nil {
+		t.Fatalf("ReadEvents: %v", err)
+	}
+	if err := conn.DispatchPending(); err != nil {
+		t.Fatalf("DispatchPending: %v", err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("Flush destructor: %v", err)
+	}
+	raw, _ := recvRaw(t, fds[1])
+	// wl_data_offer.destroy is opcode 2 (8 bytes: [offerID][8<<16 | 2]).
+	want := buildWireMsg(offerID, 2, nil)
+	if !bytes.Equal(raw, want) {
+		t.Fatalf("expected wl_data_offer.destroy (%x) on wire, got %x", want, raw)
+	}
+}
+
+// TestWireDelayedFDReadinessLiveAndZombie verifies finding #38:
+// message readiness requires BOTH bytes and required FDs for both live and
+// zombie events, and EOF while missing FDs produces a fatal error without leaking FDs.
+func TestWireDelayedFDReadinessLiveAndZombie(t *testing.T) {
+	countOpenFDs := func() int {
+		entries, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Skipf("cannot read /proc/self/fd: %v", err)
+		}
+		return len(entries)
+	}
+	beforeFDs := countOpenFDs()
+
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		_ = unix.Close(fds[1])
+		t.Fatalf("ConnectFD: %v", err)
+	}
+
+	disp := core.DisplayFromObject(conn.Display())
+	reg, _ := disp.GetRegistry()
+	seatObj, _ := reg.Bind(1, &core.SeatInterface, 7)
+	seat := core.SeatFromObject(seatObj)
+	kbZombie, _ := seat.GetKeyboard()
+	kbLive, _ := seat.GetKeyboard()
+	_ = kbZombie.Release()
+
+	var gotKeymap string
+	kbLive.SetListener(core.KeyboardListener{
+		Keymap: func(format uint32, fd int, size uint32) {
+			gotKeymap = readAllAndClose(t, fd)
+		},
+	})
+
+	// Send BOTH zombie keymap and live keymap bytes FIRST with 0 FDs!
+	var pZ, pL []byte
+	pZ = binary.LittleEndian.AppendUint32(pZ, core.KeyboardKeymapFormatXkbV1)
+	pZ = binary.LittleEndian.AppendUint32(pZ, 4)
+	pL = binary.LittleEndian.AppendUint32(pL, core.KeyboardKeymapFormatXkbV1)
+	pL = binary.LittleEndian.AppendUint32(pL, 5)
+	sendRaw(t, fds[1], append(buildWireMsg(kbZombie.ID(), 0, pZ), buildWireMsg(kbLive.ID(), 0, pL)...))
+
+	if err := conn.ReadEvents(); err != nil {
+		t.Fatalf("ReadEvents 1: %v", err)
+	}
+	// Zombie message is waiting for its FD -> PrepareRead MUST report ready=true (need more socket I/O).
+	if ready, err := conn.PrepareRead(); err != nil || !ready {
+		t.Fatalf("PrepareRead with missing zombie FD: ready=%v err=%v, want true, nil", ready, err)
+	}
+	conn.CancelRead()
+	// DispatchPending MUST keep zombie message queued without error or misaligning FDs.
+	if err := conn.DispatchPending(); err != nil {
+		t.Fatalf("DispatchPending with delayed FD: %v", err)
+	}
+	if gotKeymap != "" {
+		t.Fatalf("live keymap fired prematurely")
+	}
+
+	// Now deliver both FDs alongside a trailing wl_callback.done event!
+	cb, _ := disp.Sync()
+	cbDone := false
+	cb.SetListener(core.CallbackListener{
+		Done: func(uint32) { cbDone = true },
+	})
+	fdZ := makeMemFD(t, "DEAD")
+	fdL := makeMemFD(t, "ALIVE")
+	var pDone []byte
+	pDone = binary.LittleEndian.AppendUint32(pDone, 99)
+	sendRaw(t, fds[1], buildWireMsg(cb.ID(), 0, pDone), fdZ, fdL)
+	_ = unix.Close(fdZ)
+	_ = unix.Close(fdL)
+
+	if err := conn.ReadEvents(); err != nil {
+		t.Fatalf("ReadEvents 2: %v", err)
+	}
+	if err := conn.DispatchPending(); err != nil {
+		t.Fatalf("DispatchPending 2: %v", err)
+	}
+	if gotKeymap != "ALIVE" {
+		t.Fatalf("gotKeymap = %q, want %q", gotKeymap, "ALIVE")
+	}
+	if !cbDone {
+		t.Fatalf("trailing callback did not fire")
+	}
+
+	// EOF with a buffered message missing an FD (and another FD already queued for a 2nd message)
+	// must return a fatal error and close all queued FDs.
+	fdOrphan := makeMemFD(t, "ORPHAN")
+	// Send two keymaps (requiring 2 FDs) with only 1 FD, then close peer socket.
+	sendRaw(t, fds[1], append(buildWireMsg(kbLive.ID(), 0, pL), buildWireMsg(kbLive.ID(), 0, pL)...), fdOrphan)
+	_ = unix.Close(fdOrphan)
+	_ = unix.Close(fds[1])
+
+	if err := conn.ReadEvents(); err != nil {
+		t.Fatalf("ReadEvents EOF: %v", err)
+	}
+	if err := conn.DispatchPending(); err == nil {
+		t.Fatalf("expected truncated-FD error on EOF, got nil")
+	}
+	_ = conn.Close()
+
+	if afterFDs := countOpenFDs(); afterFDs != beforeFDs {
+		t.Fatalf("FD leak detected: before=%d after=%d", beforeFDs, afterFDs)
+	}
+}
+
+// TestWireDuplicateLiveServerIDRejected verifies finding #39:
+// duplicate live server IDs are rejected on both live and zombie parents,
+// while legitimate reuse after retirement succeeds.
+func TestWireDuplicateLiveServerIDRejected(t *testing.T) {
+	// 1. Live collision on live parent.
+	t.Run("live_parent_collision", func(t *testing.T) {
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("Socketpair: %v", err)
+		}
+		defer unix.Close(fds[1])
+		conn, err := wire.ConnectFD(fds[0])
+		if err != nil {
+			t.Fatalf("ConnectFD: %v", err)
+		}
+		defer conn.Close()
+
+		reg, _ := core.DisplayFromObject(conn.Display()).GetRegistry()
+		ddObj, _ := reg.Bind(1, &core.DataDeviceInterface, 3)
+		dd := core.DataDeviceFromObject(ddObj)
+		dd.SetListener(core.DataDeviceListener{DataOffer: func(core.DataOffer) {}})
+
+		var p []byte
+		p = binary.LittleEndian.AppendUint32(p, 0xFF000001)
+		sendRaw(t, fds[1], append(buildWireMsg(dd.ID(), 0, p), buildWireMsg(dd.ID(), 0, p)...))
+		_ = conn.ReadEvents()
+		if err := conn.DispatchPending(); err == nil {
+			t.Fatalf("expected error on duplicate live server ID, got nil")
+		}
+	})
+
+	// 2. Live collision while draining zombie parent.
+	t.Run("zombie_parent_collision", func(t *testing.T) {
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("Socketpair: %v", err)
+		}
+		defer unix.Close(fds[1])
+		conn, err := wire.ConnectFD(fds[0])
+		if err != nil {
+			t.Fatalf("ConnectFD: %v", err)
+		}
+		defer conn.Close()
+
+		reg, _ := core.DisplayFromObject(conn.Display()).GetRegistry()
+		ddLiveObj, _ := reg.Bind(1, &core.DataDeviceInterface, 3)
+		ddZombieObj, _ := reg.Bind(2, &core.DataDeviceInterface, 3)
+		ddLive := core.DataDeviceFromObject(ddLiveObj)
+		ddZombie := core.DataDeviceFromObject(ddZombieObj)
+		ddLive.SetListener(core.DataDeviceListener{DataOffer: func(core.DataOffer) {}})
+		_ = ddZombie.Release() // zombie!
+
+		var p []byte
+		p = binary.LittleEndian.AppendUint32(p, 0xFF000001)
+		// First create 0xFF000001 live on ddLive, then collide via zombie ddZombie!
+		sendRaw(t, fds[1], append(buildWireMsg(ddLive.ID(), 0, p), buildWireMsg(ddZombie.ID(), 0, p)...))
+		_ = conn.ReadEvents()
+		if err := conn.DispatchPending(); err == nil {
+			t.Fatalf("expected error on duplicate live server ID via zombie drain, got nil")
+		}
+	})
+
+	// 3. Legitimate reuse after retirement succeeds and invalidates stale handle.
+	t.Run("reuse_after_destroy", func(t *testing.T) {
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("Socketpair: %v", err)
+		}
+		defer unix.Close(fds[1])
+		conn, err := wire.ConnectFD(fds[0])
+		if err != nil {
+			t.Fatalf("ConnectFD: %v", err)
+		}
+		defer conn.Close()
+
+		reg, _ := core.DisplayFromObject(conn.Display()).GetRegistry()
+		ddObj, _ := reg.Bind(1, &core.DataDeviceInterface, 3)
+		dd := core.DataDeviceFromObject(ddObj)
+		var offers []core.DataOffer
+		dd.SetListener(core.DataDeviceListener{
+			DataOffer: func(o core.DataOffer) { offers = append(offers, o) },
+		})
+
+		var p []byte
+		p = binary.LittleEndian.AppendUint32(p, 0xFF000001)
+		sendRaw(t, fds[1], buildWireMsg(dd.ID(), 0, p))
+		_ = conn.ReadEvents()
+		if err := conn.DispatchPending(); err != nil {
+			t.Fatalf("DispatchPending 1: %v", err)
+		}
+		if len(offers) != 1 {
+			t.Fatalf("expected 1 offer, got %d", len(offers))
+		}
+		if err := offers[0].Destroy(); err != nil {
+			t.Fatalf("offers[0].Destroy: %v", err)
+		}
+
+		// Server reuses 0xFF000001 after client destroyed it.
+		sendRaw(t, fds[1], buildWireMsg(dd.ID(), 0, p))
+		_ = conn.ReadEvents()
+		if err := conn.DispatchPending(); err != nil {
+			t.Fatalf("DispatchPending reuse: %v", err)
+		}
+		if len(offers) != 2 {
+			t.Fatalf("expected 2 offers, got %d", len(offers))
+		}
+		// Stale offers[0] must fail with ErrDestroyed; fresh offers[1] succeeds.
+		if err := offers[0].Finish(); !errors.Is(err, wlx.ErrDestroyed) {
+			t.Fatalf("stale offers[0].Finish = %v, want ErrDestroyed", err)
+		}
+		if err := offers[1].Finish(); err != nil {
+			t.Fatalf("fresh offers[1].Finish = %v, want nil", err)
+		}
+	})
+}
+
+// TestWireIncomingObjectAndVersionValidation verifies finding #40:
+// non-nullable null object, unknown object ID, interface mismatch, and
+// unsupported event since-versions are rejected, while zombie object refs
+// deliver zero wlx.Object{} matching libwayland.
+func TestWireIncomingObjectAndVersionValidation(t *testing.T) {
+	newConn := func(t *testing.T) (*wire.Conn, int, core.Surface, core.Pointer, core.DataDevice) {
+		t.Helper()
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("Socketpair: %v", err)
+		}
+		conn, err := wire.ConnectFD(fds[0])
+		if err != nil {
+			_ = unix.Close(fds[1])
+			t.Fatalf("ConnectFD: %v", err)
+		}
+		reg, _ := core.DisplayFromObject(conn.Display()).GetRegistry()
+		compObj, _ := reg.Bind(1, &core.CompositorInterface, 4)
+		surf, _ := core.CompositorFromObject(compObj).CreateSurface()
+		ptrObj, _ := reg.Bind(2, &core.PointerInterface, 5) // bound at v5!
+		ddObj, _ := reg.Bind(3, &core.DataDeviceInterface, 3)
+		return conn, fds[1], surf, core.PointerFromObject(ptrObj), core.DataDeviceFromObject(ddObj)
+	}
+
+	t.Run("non_nullable_null_object", func(t *testing.T) {
+		conn, srvFD, _, ptr, _ := newConn(t)
+		defer conn.Close()
+		defer unix.Close(srvFD)
+		ptr.SetListener(core.PointerListener{Leave: func(uint32, core.Surface) {}})
+		var p []byte
+		p = binary.LittleEndian.AppendUint32(p, 1) // serial
+		p = binary.LittleEndian.AppendUint32(p, 0) // NULL for non-nullable surface!
+		sendRaw(t, srvFD, buildWireMsg(ptr.ID(), 1, p))
+		_ = conn.ReadEvents()
+		if err := conn.DispatchPending(); err == nil {
+			t.Fatalf("expected protocol error for non-nullable NULL object")
+		}
+	})
+
+	t.Run("unknown_object_id", func(t *testing.T) {
+		conn, srvFD, _, ptr, _ := newConn(t)
+		defer conn.Close()
+		defer unix.Close(srvFD)
+		ptr.SetListener(core.PointerListener{Leave: func(uint32, core.Surface) {}})
+		var p []byte
+		p = binary.LittleEndian.AppendUint32(p, 1)
+		p = binary.LittleEndian.AppendUint32(p, 99999) // unknown ID
+		sendRaw(t, srvFD, buildWireMsg(ptr.ID(), 1, p))
+		_ = conn.ReadEvents()
+		if err := conn.DispatchPending(); err == nil {
+			t.Fatalf("expected protocol error for unknown object ID")
+		}
+	})
+
+	t.Run("interface_mismatch", func(t *testing.T) {
+		conn, srvFD, surf, _, dd := newConn(t)
+		defer conn.Close()
+		defer unix.Close(srvFD)
+		dd.SetListener(core.DataDeviceListener{Selection: func(core.DataOffer) {}})
+		var p []byte
+		// wl_data_device.selection expects ?o(wl_data_offer), pass wl_surface ID instead!
+		p = binary.LittleEndian.AppendUint32(p, surf.ID())
+		sendRaw(t, srvFD, buildWireMsg(dd.ID(), 5, p))
+		_ = conn.ReadEvents()
+		if err := conn.DispatchPending(); err == nil {
+			t.Fatalf("expected protocol error for interface mismatch")
+		}
+	})
+
+	t.Run("event_since_version_exceeded", func(t *testing.T) {
+		conn, srvFD, _, ptr, _ := newConn(t)
+		defer conn.Close()
+		defer unix.Close(srvFD)
+		ptr.SetListener(core.PointerListener{AxisValue120: func(uint32, int32) {}})
+		var p []byte
+		p = binary.LittleEndian.AppendUint32(p, 0)
+		p = binary.LittleEndian.AppendUint32(p, 120)
+		// wl_pointer.axis_value120 is opcode 9, since=8; ptr is bound at v5!
+		sendRaw(t, srvFD, buildWireMsg(ptr.ID(), 9, p))
+		_ = conn.ReadEvents()
+		if err := conn.DispatchPending(); err == nil {
+			t.Fatalf("expected protocol error for v8 event on v5 pointer")
+		}
+	})
+
+	t.Run("zombie_object_delivers_zero", func(t *testing.T) {
+		conn, srvFD, surf, ptr, dd := newConn(t)
+		defer conn.Close()
+		defer unix.Close(srvFD)
+
+		var gotLeaveSurf core.Surface
+		leaveCalled := false
+		ptr.SetListener(core.PointerListener{
+			Leave: func(_ uint32, s core.Surface) {
+				leaveCalled = true
+				gotLeaveSurf = s
+			},
+		})
+		var gotSelOffer core.DataOffer
+		selCalled := false
+		var createdOffer core.DataOffer
+		dd.SetListener(core.DataDeviceListener{
+			DataOffer: func(o core.DataOffer) { createdOffer = o },
+			Selection: func(o core.DataOffer) {
+				selCalled = true
+				gotSelOffer = o
+			},
+		})
+
+		// Create server offer, destroy both surf and offer locally, then receive
+		// in-flight events referencing those zombies.
+		var pNew []byte
+		pNew = binary.LittleEndian.AppendUint32(pNew, 0xFF000005)
+		sendRaw(t, srvFD, buildWireMsg(dd.ID(), 0, pNew))
+		_ = conn.ReadEvents()
+		if err := conn.DispatchPending(); err != nil {
+			t.Fatalf("DispatchPending offer: %v", err)
+		}
+		_ = surf.Destroy()
+		_ = createdOffer.Destroy()
+
+		var pLeave, pSel []byte
+		pLeave = binary.LittleEndian.AppendUint32(pLeave, 1)
+		pLeave = binary.LittleEndian.AppendUint32(pLeave, surf.ID())
+		pSel = binary.LittleEndian.AppendUint32(pSel, createdOffer.ID())
+		sendRaw(t, srvFD, append(buildWireMsg(ptr.ID(), 1, pLeave), buildWireMsg(dd.ID(), 5, pSel)...))
+		_ = conn.ReadEvents()
+		if err := conn.DispatchPending(); err != nil {
+			t.Fatalf("DispatchPending zombie refs: %v", err)
+		}
+		if !leaveCalled || !gotLeaveSurf.IsZero() {
+			t.Fatalf("pointer.leave zombie ref: called=%v surf.IsZero=%v", leaveCalled, gotLeaveSurf.IsZero())
+		}
+		if !selCalled || !gotSelOffer.IsZero() {
+			t.Fatalf("data_device.selection zombie ref: called=%v offer.IsZero=%v", selCalled, gotSelOffer.IsZero())
+		}
+	})
+}
+
+// TestWireConcurrentRoundtripsStrictEventOrder verifies finding #41:
+// dependent events (data_offer -> offer MIME -> selection) are never dispatched
+// out of order or concurrently across concurrent Roundtrip callers, AND
+// same-goroutine reentrant Roundtrip/DispatchPending inside a callback succeeds.
+func TestWireConcurrentRoundtripsStrictEventOrder(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	serverFD := fds[1]
+	defer unix.Close(serverFD)
+
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		t.Fatalf("ConnectFD: %v", err)
+	}
+	defer conn.Close()
+
+	reg, _ := core.DisplayFromObject(conn.Display()).GetRegistry()
+	ddObj, _ := reg.Bind(1, &core.DataDeviceInterface, 3)
+	dd := core.DataDeviceFromObject(ddObj)
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("Flush setup: %v", err)
+	}
+	_, _ = recvRaw(t, serverFD)
+
+	const numRoundtrips = 8
+	const offerID = 0xFF000041
+
+	var inCallback atomic.Bool
+	var overlapDetected atomic.Bool
+	var mu sync.Mutex
+	var mimes []string
+	var selMimes []string
+
+	dd.SetListener(core.DataDeviceListener{
+		DataOffer: func(offer core.DataOffer) {
+			if !inCallback.CompareAndSwap(false, true) {
+				overlapDetected.Store(true)
+			}
+			defer inCallback.Store(false)
+			// Deliberately delay before installing the child listener so any
+			// concurrent Roundtrip dispatcher would race ahead if not serialized!
+			time.Sleep(15 * time.Millisecond)
+			offer.SetListener(core.DataOfferListener{
+				Offer: func(mimeType string) {
+					if !inCallback.CompareAndSwap(false, true) {
+						overlapDetected.Store(true)
+					}
+					defer inCallback.Store(false)
+					mu.Lock()
+					mimes = append(mimes, mimeType)
+					mu.Unlock()
+				},
+			})
+		},
+		Selection: func(offer core.DataOffer) {
+			if !inCallback.CompareAndSwap(false, true) {
+				overlapDetected.Store(true)
+			}
+			defer inCallback.Store(false)
+			mu.Lock()
+			selMimes = append([]string(nil), mimes...)
+			mu.Unlock()
+		},
+	})
+
+	// Mock server reads all 8 sync requests, then writes dependent data_offer +
+	// two offer MIME events + selection + all 8 callback.done replies.
+	srvDone := make(chan error, 1)
+	go func() {
+		var syncIDs []uint32
+		var buf []byte
+		tmp := make([]byte, 4096)
+		for len(syncIDs) < numRoundtrips {
+			n, rerr := unix.Read(serverFD, tmp)
+			if rerr != nil {
+				srvDone <- rerr
+				return
+			}
+			buf = append(buf, tmp[:n]...)
+			for len(buf) >= 8 {
+				objID := binary.LittleEndian.Uint32(buf[0:4])
+				word1 := binary.LittleEndian.Uint32(buf[4:8])
+				size := int(word1 >> 16)
+				op := uint16(word1 & 0xFFFF)
+				if len(buf) < size {
+					break
+				}
+				if objID == 1 && op == 0 && size == 12 {
+					syncIDs = append(syncIDs, binary.LittleEndian.Uint32(buf[8:12]))
+				}
+				buf = buf[size:]
+			}
+		}
+
+		var out []byte
+		var pNew, pMime1, pMime2, pSel []byte
+		pNew = binary.LittleEndian.AppendUint32(pNew, offerID)
+		pMime1 = appendWireStr(pMime1, "text/plain")
+		pMime2 = appendWireStr(pMime2, "text/html")
+		pSel = binary.LittleEndian.AppendUint32(pSel, offerID)
+		out = append(out, buildWireMsg(dd.ID(), 0, pNew)...)
+		out = append(out, buildWireMsg(offerID, 0, pMime1)...)
+		out = append(out, buildWireMsg(offerID, 0, pMime2)...)
+		out = append(out, buildWireMsg(dd.ID(), 5, pSel)...)
+		for _, id := range syncIDs {
+			var pDone []byte
+			pDone = binary.LittleEndian.AppendUint32(pDone, 1)
+			out = append(out, buildWireMsg(id, 0, pDone)...)
+		}
+		_, werr := unix.Write(serverFD, out)
+		srvDone <- werr
+	}()
+
+	errs := make(chan error, numRoundtrips)
+	for i := 0; i < numRoundtrips; i++ {
+		go func() {
+			errs <- conn.Roundtrip()
+		}()
+	}
+
+	deadline := time.After(5 * time.Second)
+	for i := 0; i < numRoundtrips; i++ {
+		select {
+		case err := <-errs:
+			if err != nil {
+				t.Fatalf("concurrent Roundtrip %d failed: %v", i, err)
+			}
+		case <-deadline:
+			t.Fatalf("concurrent Roundtrip hung (%d/%d done)", i, numRoundtrips)
+		}
+	}
+	if err := <-srvDone; err != nil {
+		t.Fatalf("mock server error: %v", err)
+	}
+	if overlapDetected.Load() {
+		t.Fatalf("concurrent/overlapping event callbacks detected across concurrent Roundtrips")
+	}
+	if len(selMimes) != 2 || selMimes[0] != "text/plain" || selMimes[1] != "text/html" {
+		t.Fatalf("out-of-order dispatch: selection saw mimes=%v, want [text/plain text/html]", selMimes)
+	}
+}
+
+// TestWireReentrantRoundtripInsideCallback verifies finding #41's reentrancy
+// requirement: calling Roundtrip/DispatchPending from inside an event callback
+// on the owning goroutine must succeed without deadlocking even when another
+// goroutine is concurrently waiting in Roundtrip.
+func TestWireReentrantRoundtripInsideCallback(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	serverFD := fds[1]
+	defer unix.Close(serverFD)
+
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		t.Fatalf("ConnectFD: %v", err)
+	}
+	defer conn.Close()
+
+	reg, _ := core.DisplayFromObject(conn.Display()).GetRegistry()
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	_, _ = recvRaw(t, serverFD)
+
+	// Mock server answers every wl_display.sync immediately.
+	stopSrv := make(chan struct{})
+	srvDone := make(chan struct{})
+	go func() {
+		defer close(srvDone)
+		tmp := make([]byte, 4096)
+		var buf []byte
+		for {
+			n, rerr := unix.Read(serverFD, tmp)
+			if n <= 0 || rerr != nil {
+				return
+			}
+			buf = append(buf, tmp[:n]...)
+			for len(buf) >= 8 {
+				objID := binary.LittleEndian.Uint32(buf[0:4])
+				word1 := binary.LittleEndian.Uint32(buf[4:8])
+				size := int(word1 >> 16)
+				op := uint16(word1 & 0xFFFF)
+				if len(buf) < size {
+					break
+				}
+				if objID == 1 && op == 0 && size == 12 {
+					cbID := binary.LittleEndian.Uint32(buf[8:12])
+					var pDone []byte
+					pDone = binary.LittleEndian.AppendUint32(pDone, 1)
+					_, _ = unix.Write(serverFD, buildWireMsg(cbID, 0, pDone))
+				}
+				buf = buf[size:]
+			}
+			select {
+			case <-stopSrv:
+				return
+			default:
+			}
+		}
+	}()
+
+	nestedOK := false
+	concurrentDone := make(chan error, 1)
+	reg.SetListener(core.RegistryListener{
+		GlobalRemove: func(name uint32) {
+			// Launch a concurrent Roundtrip from another goroutine while we
+			// perform a reentrant Roundtrip on the owning callback goroutine.
+			go func() {
+				concurrentDone <- conn.Roundtrip()
+			}()
+			time.Sleep(10 * time.Millisecond)
+			if err := conn.Roundtrip(); err != nil {
+				t.Errorf("reentrant Roundtrip failed: %v", err)
+				return
+			}
+			nestedOK = true
+		},
+	})
+
+	var pRem []byte
+	pRem = binary.LittleEndian.AppendUint32(pRem, 42)
+	sendRaw(t, serverFD, buildWireMsg(reg.ID(), 1, pRem))
+
+	if err := conn.ReadEvents(); err != nil {
+		t.Fatalf("ReadEvents: %v", err)
+	}
+	if err := conn.DispatchPending(); err != nil {
+		t.Fatalf("DispatchPending: %v", err)
+	}
+	if !nestedOK {
+		t.Fatalf("reentrant Roundtrip did not succeed")
+	}
+	select {
+	case err := <-concurrentDone:
+		if err != nil {
+			t.Fatalf("concurrent Roundtrip failed: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("concurrent Roundtrip deadlocked after reentrant callback")
+	}
+	close(stopSrv)
+	_ = conn.Close()
+	<-srvDone
+}
+
+// TestWireReadEventsBoundedPass verifies finding #42:
+// a single ReadEvents pass reads a bounded amount of data and returns so
+// callers can dispatch or close between batches, while draining all events
+// across passes loses nothing.
+func TestWireReadEventsBoundedPass(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	serverFD := fds[1]
+	defer unix.Close(serverFD)
+
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		t.Fatalf("ConnectFD: %v", err)
+	}
+	defer conn.Close()
+
+	reg, _ := core.DisplayFromObject(conn.Display()).GetRegistry()
+	count := 0
+	reg.SetListener(core.RegistryListener{
+		GlobalRemove: func(uint32) { count++ },
+	})
+
+	// 50,000 * 12 bytes = 600 KiB (> 256 KiB single-pass cap).
+	const totalEvents = 50000
+	var msg [12]byte
+	binary.LittleEndian.PutUint32(msg[0:4], reg.ID())
+	binary.LittleEndian.PutUint32(msg[4:8], (12<<16)|1)
+	binary.LittleEndian.PutUint32(msg[8:12], 7)
+	chunk := bytes.Repeat(msg[:], 1000) // 12 KiB per write
+
+	writerDone := make(chan error, 1)
+	go func() {
+		for i := 0; i < totalEvents/1000; i++ {
+			for off := 0; off < len(chunk); {
+				n, werr := unix.Write(serverFD, chunk[off:])
+				if werr != nil {
+					writerDone <- werr
+					return
+				}
+				off += n
+			}
+		}
+		writerDone <- nil
+	}()
+
+	// Wait until socket has buffered data, then run one ReadEvents + DispatchPending pass.
+	pfd := [1]unix.PollFd{{Fd: int32(conn.DisplayFD()), Events: unix.POLLIN}}
+	_, _ = unix.Poll(pfd[:], 2000)
+
+	passes := 0
+	for count < totalEvents {
+		if err := conn.ReadEvents(); err != nil {
+			t.Fatalf("ReadEvents pass %d: %v", passes, err)
+		}
+		if err := conn.DispatchPending(); err != nil {
+			t.Fatalf("DispatchPending pass %d: %v", passes, err)
+		}
+		passes++
+		if count < totalEvents {
+			_, _ = unix.Poll(pfd[:], 2000)
+		}
+	}
+	if err := <-writerDone; err != nil {
+		t.Fatalf("writer error: %v", err)
+	}
+	if passes < 2 {
+		t.Fatalf("expected 600 KiB burst to take multiple bounded ReadEvents passes, took %d", passes)
+	}
+	if count != totalEvents {
+		t.Fatalf("received %d events, want %d", count, totalEvents)
 	}
 }

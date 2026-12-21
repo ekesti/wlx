@@ -6,11 +6,13 @@
 package ime
 
 import (
+	"errors"
 	"unicode/utf8"
 
 	"ekesti.dev/wlx"
 	"ekesti.dev/wlx/proto/core"
 	"ekesti.dev/wlx/proto/zwp"
+	"golang.org/x/sys/unix"
 )
 
 // MaxSurroundingBytes is the zwp_text_input_v3 protocol limit for surrounding text.
@@ -59,11 +61,13 @@ type Handler struct {
 
 // Client manages zwp_text_input_manager_v3 and a per-seat zwp_text_input_v3 object.
 type Client struct {
-	conn    wlx.Transport
-	handler Handler
-	mgr     zwp.TextInputManagerV3
-	seat    core.Seat
-	ti      zwp.TextInputV3
+	conn       wlx.Transport
+	handler    Handler
+	mgr        zwp.TextInputManagerV3
+	mgrName    uint32
+	hasMgrName bool
+	seat       core.Seat
+	ti         zwp.TextInputV3
 
 	pending         Event
 	enabled         bool
@@ -97,51 +101,100 @@ func (c *Client) HandleGlobal(reg core.Registry, name uint32, iface string, _ ui
 		return true
 	}
 	c.mgr = zwp.TextInputManagerV3FromObject(obj)
+	c.mgrName = name
+	c.hasMgrName = true
 	c.init()
 	return true
 }
 
-// BindSeat attaches a bound wl_seat and creates zwp_text_input_v3 if the manager is bound.
-func (c *Client) BindSeat(seat core.Seat) {
-	if c.closed || seat.IsZero() {
+// HandleGlobalRemove retires the bound zwp_text_input_manager_v3 and its
+// per-seat zwp_text_input_v3 if registry name matches so a replacement can bind.
+func (c *Client) HandleGlobalRemove(name uint32) {
+	if c == nil || c.closed {
 		return
+	}
+	if !c.mgr.IsZero() && c.hasMgrName && c.mgrName == name {
+		c.retireTextInput()
+		_ = c.mgr.Destroy()
+		c.mgr = zwp.TextInputManagerV3{}
+		c.mgrName = 0
+		c.hasMgrName = false
+	}
+}
+
+// BindSeat attaches a bound wl_seat and creates zwp_text_input_v3 if the manager is bound.
+// Replacing a previously bound seat retires the old seat's zwp_text_input_v3 first.
+func (c *Client) BindSeat(seat core.Seat) {
+	if c == nil || c.closed || seat.IsZero() {
+		return
+	}
+	if !c.seat.IsZero() {
+		if c.seat.ID() == seat.ID() && c.seat.Gen() == seat.Gen() && c.seat.RawPtr() == seat.RawPtr() {
+			c.init()
+			return
+		}
+		c.UnbindSeat()
 	}
 	c.seat = seat
 	c.init()
 }
 
+// UnbindSeat detaches the current wl_seat and destroys any per-seat zwp_text_input_v3,
+// resetting cached IME synchronization state.
+func (c *Client) UnbindSeat() {
+	if c == nil || c.closed {
+		return
+	}
+	c.seat = core.Seat{}
+	c.retireTextInput()
+}
+
 // Available reports whether zwp_text_input_manager_v3 is bound.
 func (c *Client) Available() bool { return c != nil && !c.mgr.IsZero() }
 
-// Close destroys the bound zwp_text_input_v3 object, if any.
+// Close destroys the bound zwp_text_input_v3 and manager objects, if any.
 func (c *Client) Close() {
 	if c == nil || c.closed {
 		return
 	}
 	c.closed = true
-	if !c.ti.IsZero() {
-		_ = c.ti.Destroy()
-		c.ti = zwp.TextInputV3{}
-	}
+	c.retireTextInput()
+	c.seat = core.Seat{}
 	if !c.mgr.IsZero() {
 		_ = c.mgr.Destroy()
 		c.mgr = zwp.TextInputManagerV3{}
 	}
-	c.enabled = false
-	c.pending = Event{}
-	c.syncDeferred = false
+	c.mgrName = 0
+	c.hasMgrName = false
 }
 
-func (c *Client) commit() {
+func (c *Client) retireTextInput() {
+	if !c.ti.IsZero() {
+		_ = c.ti.Destroy()
+		c.ti = zwp.TextInputV3{}
+	}
+	c.pending = Event{}
+	c.enabled = false
+	c.sentSurrounding = false
+	c.commitSerial = 0
+	c.syncDeferred = false
+	c.deferredSt = State{}
+}
+
+func (c *Client) commit() error {
 	if c.ti.IsZero() {
-		return
+		return wlx.ErrDestroyed
 	}
-	if err := c.ti.Commit(); err == nil {
-		c.commitSerial++
+	if err := c.ti.Commit(); err != nil {
+		return err
 	}
+	c.commitSerial++
 	if c.conn != nil {
-		_ = c.conn.TryFlush()
+		if err := c.conn.TryFlush(); err != nil && !errors.Is(err, unix.EAGAIN) {
+			return err
+		}
 	}
+	return nil
 }
 
 func (c *Client) init() {
@@ -156,7 +209,7 @@ func (c *Client) init() {
 	c.commitSerial = 0
 	ti.SetListener(zwp.TextInputV3Listener{
 		Enter: func(surf core.Surface) {
-			if c.closed {
+			if c.closed || c.ti.ID() != ti.ID() {
 				return
 			}
 			c.pending = Event{}
@@ -168,7 +221,7 @@ func (c *Client) init() {
 			}
 		},
 		Leave: func(surf core.Surface) {
-			if c.closed {
+			if c.closed || c.ti.ID() != ti.ID() {
 				return
 			}
 			c.pending = Event{}
@@ -176,14 +229,19 @@ func (c *Client) init() {
 			if c.handler.Leave != nil {
 				c.handler.Leave(surf)
 			}
-			if !c.ti.IsZero() && c.enabled {
-				c.enabled = false
-				c.sentSurrounding = false
-				_ = c.ti.Disable()
-				c.commit()
+			if !c.ti.IsZero() && c.ti.ID() == ti.ID() && c.enabled {
+				if err := c.ti.Disable(); err == nil {
+					if err := c.commit(); err == nil {
+						c.enabled = false
+						c.sentSurrounding = false
+					}
+				}
 			}
 		},
 		PreeditString: func(text *string, cursorBegin, cursorEnd int32) {
+			if c.closed || c.ti.ID() != ti.ID() {
+				return
+			}
 			c.pending.HasPreedit = true
 			if text != nil {
 				c.pending.Preedit = *text
@@ -194,6 +252,9 @@ func (c *Client) init() {
 			c.pending.PreeditEnd = cursorEnd
 		},
 		CommitString: func(text *string) {
+			if c.closed || c.ti.ID() != ti.ID() {
+				return
+			}
 			c.pending.HasCommit = true
 			if text != nil {
 				c.pending.Commit = *text
@@ -202,12 +263,15 @@ func (c *Client) init() {
 			}
 		},
 		DeleteSurroundingText: func(beforeLength, afterLength uint32) {
+			if c.closed || c.ti.ID() != ti.ID() {
+				return
+			}
 			c.pending.HasDelete = true
 			c.pending.DeleteBefore = beforeLength
 			c.pending.DeleteAfter = afterLength
 		},
 		Done: func(serial uint32) {
-			if c.closed {
+			if c.closed || c.ti.ID() != ti.ID() {
 				return
 			}
 			ev := c.pending
@@ -223,7 +287,7 @@ func (c *Client) init() {
 			if c.syncDeferred && (serial == c.commitSerial || !c.deferredSt.Enabled || c.deferredSt.Reset) {
 				st := c.deferredSt
 				c.syncDeferred = false
-				c.Sync(st)
+				_ = c.SyncErr(st)
 			}
 		},
 	})
@@ -231,25 +295,40 @@ func (c *Client) init() {
 
 // Sync applies st to the compositor and commits. If called reentrantly from
 // inside Handler.Done, the commit is deferred until Done finishes with a
-// matching serial.
+// matching serial. Callers that need marshalling/protocol errors should use SyncErr.
 func (c *Client) Sync(st State) {
-	if c == nil || c.closed || c.ti.IsZero() {
-		return
+	_ = c.SyncErr(st)
+}
+
+// SyncErr applies st to the compositor and commits, checking every protocol request
+// error and updating cached state only after successful submission. If surrounding
+// text fails to marshal (for example due to an embedded NUL), stale compositor
+// surrounding text is cleared via enable and the marshalling error is returned.
+func (c *Client) SyncErr(st State) error {
+	if c == nil || c.closed {
+		return wlx.ErrDestroyed
+	}
+	if c.ti.IsZero() {
+		return nil
 	}
 	if c.inDone {
 		c.deferredSt = st
 		c.syncDeferred = true
-		return
+		return nil
 	}
 	c.syncDeferred = false
 	if !st.Enabled {
 		if c.enabled {
+			if err := c.ti.Disable(); err != nil {
+				return err
+			}
+			if err := c.commit(); err != nil {
+				return err
+			}
 			c.enabled = false
 			c.sentSurrounding = false
-			_ = c.ti.Disable()
-			c.commit()
 		}
-		return
+		return nil
 	}
 	var clampedText string
 	var clampedCur, clampedAnc int
@@ -265,21 +344,53 @@ func (c *Client) Sync(st State) {
 	} else if c.sentSurrounding {
 		invalidateSurrounding = true
 	}
+
+	nextEnabled := c.enabled
+	nextSentSurrounding := c.sentSurrounding
+	sentEnable := false
 	if !c.enabled || st.Reset || invalidateSurrounding {
-		c.enabled = true
-		c.sentSurrounding = false
-		_ = c.ti.Enable()
+		if err := c.ti.Enable(); err != nil {
+			return err
+		}
+		sentEnable = true
+		nextEnabled = true
+		nextSentSurrounding = false
 	}
+
+	var surrErr error
 	if hasClamped {
-		c.sentSurrounding = true
-		_ = c.ti.SetSurroundingText(clampedText, int32(clampedCur), int32(clampedAnc))
-		_ = c.ti.SetTextChangeCause(st.ChangeCause)
+		if err := c.ti.SetSurroundingText(clampedText, int32(clampedCur), int32(clampedAnc)); err != nil {
+			surrErr = err
+			if nextSentSurrounding && !sentEnable {
+				if enableErr := c.ti.Enable(); enableErr != nil {
+					return enableErr
+				}
+				sentEnable = true
+			}
+			nextSentSurrounding = false
+		} else {
+			nextSentSurrounding = true
+			if err := c.ti.SetTextChangeCause(st.ChangeCause); err != nil {
+				return err
+			}
+		}
 	} else if st.ChangeCause != 0 {
-		_ = c.ti.SetTextChangeCause(st.ChangeCause)
+		if err := c.ti.SetTextChangeCause(st.ChangeCause); err != nil {
+			return err
+		}
 	}
-	_ = c.ti.SetContentType(st.ContentHint, st.ContentPurpose)
-	_ = c.ti.SetCursorRectangle(st.CursorX, st.CursorY, max(st.CursorW, 1), max(st.CursorH, 1))
-	c.commit()
+	if err := c.ti.SetContentType(st.ContentHint, st.ContentPurpose); err != nil {
+		return err
+	}
+	if err := c.ti.SetCursorRectangle(st.CursorX, st.CursorY, max(st.CursorW, 1), max(st.CursorH, 1)); err != nil {
+		return err
+	}
+	if err := c.commit(); err != nil {
+		return err
+	}
+	c.enabled = nextEnabled
+	c.sentSurrounding = nextSentSurrounding
+	return surrErr
 }
 
 // ClampSurroundingText fits text (including both cursorByte and anchorByte)

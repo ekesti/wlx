@@ -24,10 +24,13 @@ const (
 
 // Timer is a monotonic timerfd registered with a Loop.
 type Timer struct {
-	mu     sync.Mutex
-	fd     int
-	tag    int32
-	onTick func()
+	mu        sync.Mutex
+	fd        int
+	tag       int32
+	gen       uint64
+	armed     bool
+	repeating bool
+	onTick    func()
 }
 
 // Arm configures t to fire after delay and repeat every interval.
@@ -53,8 +56,15 @@ func (t *Timer) Arm(delay, interval time.Duration) {
 		Interval: iv,
 	}
 	t.mu.Lock()
+	t.gen++
 	if t.fd >= 0 {
-		_ = unix.TimerfdSettime(t.fd, 0, &spec, nil)
+		if err := unix.TimerfdSettime(t.fd, 0, &spec, nil); err == nil {
+			t.armed = true
+			t.repeating = interval > 0
+		} else {
+			t.armed = false
+			t.repeating = false
+		}
 	}
 	t.mu.Unlock()
 }
@@ -71,31 +81,56 @@ func (t *Timer) Disarm() {
 	}
 	var zero unix.ItimerSpec
 	t.mu.Lock()
+	t.gen++
+	t.armed = false
+	t.repeating = false
 	if t.fd >= 0 {
 		_ = unix.TimerfdSettime(t.fd, 0, &zero, nil)
 	}
 	t.mu.Unlock()
 }
 
-func (t *Timer) drain() bool {
+func (t *Timer) armedGen() (uint64, bool) {
 	t.mu.Lock()
-	fd := t.fd
-	t.mu.Unlock()
-	if fd < 0 {
+	defer t.mu.Unlock()
+	if t.fd < 0 || !t.armed {
+		if t.fd >= 0 {
+			var buf [8]byte
+			_, _ = unix.Read(t.fd, buf[:])
+		}
+		return 0, false
+	}
+	return t.gen, true
+}
+
+func (t *Timer) consumeIfCurrent(expectedGen uint64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.fd < 0 || !t.armed || t.gen != expectedGen {
 		return false
 	}
 	var buf [8]byte
-	n, err := unix.Read(fd, buf[:])
-	return err == nil && n == 8
+	n, err := unix.Read(t.fd, buf[:])
+	if err != nil || n != 8 {
+		return false
+	}
+	if !t.repeating {
+		t.armed = false
+	}
+	return true
 }
 
 func (t *Timer) close() {
 	t.mu.Lock()
-	if t.fd >= 0 {
-		_ = unix.Close(t.fd)
-		t.fd = -1
-	}
+	t.gen++
+	t.armed = false
+	t.repeating = false
+	fd := t.fd
+	t.fd = -1
 	t.mu.Unlock()
+	if fd >= 0 {
+		_ = unix.Close(fd)
+	}
 }
 
 // Loop drives a wlx.Transport via Linux epoll alongside posted closures,
@@ -110,7 +145,8 @@ type Loop struct {
 	quit     atomic.Bool
 	mu       sync.Mutex
 	tasks    []func()
-	timers   []*Timer
+	timers   map[int32]*Timer
+	nextTag  int32
 	onSignal func()
 	mainTID  int
 }
@@ -131,6 +167,8 @@ func New(conn wlx.Transport, onSignal func()) (*Loop, error) {
 		wlfd:     wlfd,
 		epfd:     -1,
 		wakefd:   -1,
+		timers:   map[int32]*Timer{},
+		nextTag:  tagTimer0,
 		onSignal: onSignal,
 		mainTID:  unix.Gettid(),
 	}
@@ -167,7 +205,13 @@ func New(conn wlx.Transport, onSignal func()) (*Loop, error) {
 // AddTimer creates a new monotonic timer registered with l whose onTick callback
 // runs on the loop thread when the timer expires.
 func (l *Loop) AddTimer(onTick func()) (*Timer, error) {
-	if l == nil || l.epfd < 0 {
+	if l == nil {
+		return nil, fmt.Errorf("wlx/loop: loop is closed")
+	}
+	l.mu.Lock()
+	closed := l.epfd < 0
+	l.mu.Unlock()
+	if closed {
 		return nil, fmt.Errorf("wlx/loop: loop is closed")
 	}
 	fd, err := unix.TimerfdCreate(unix.CLOCK_MONOTONIC, unix.TFD_NONBLOCK|unix.TFD_CLOEXEC)
@@ -175,7 +219,13 @@ func (l *Loop) AddTimer(onTick func()) (*Timer, error) {
 		return nil, fmt.Errorf("wlx/loop: timerfd_create: %w", err)
 	}
 	l.mu.Lock()
-	tag := tagTimer0 + int32(len(l.timers))
+	if l.epfd < 0 {
+		l.mu.Unlock()
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("wlx/loop: loop is closed")
+	}
+	tag := l.nextTag
+	l.nextTag++
 	t := &Timer{fd: fd, tag: tag, onTick: onTick}
 	if err := unix.EpollCtl(l.epfd, unix.EPOLL_CTL_ADD, fd, &unix.EpollEvent{
 		Events: unix.EPOLLIN,
@@ -185,9 +235,38 @@ func (l *Loop) AddTimer(onTick func()) (*Timer, error) {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("wlx/loop: epoll_ctl timerfd: %w", err)
 	}
-	l.timers = append(l.timers, t)
+	l.timers[tag] = t
 	l.mu.Unlock()
 	return t, nil
+}
+
+// RemoveTimer unregisters and closes a timer previously created by AddTimer.
+func (l *Loop) RemoveTimer(t *Timer) {
+	if l == nil || t == nil {
+		return
+	}
+	l.mu.Lock()
+	cur, ok := l.timers[t.tag]
+	if !ok || cur != t {
+		l.mu.Unlock()
+		return
+	}
+	delete(l.timers, t.tag)
+	epfd := l.epfd
+	t.mu.Lock()
+	tfd := t.fd
+	t.fd = -1
+	t.armed = false
+	t.repeating = false
+	t.gen++
+	t.mu.Unlock()
+	if epfd >= 0 && tfd >= 0 {
+		_ = unix.EpollCtl(epfd, unix.EPOLL_CTL_DEL, tfd, nil)
+	}
+	l.mu.Unlock()
+	if tfd >= 0 {
+		_ = unix.Close(tfd)
+	}
 }
 
 // Close releases epoll, eventfd, and all registered timerfds.
@@ -197,6 +276,8 @@ func (l *Loop) Close() {
 		return
 	}
 	l.mu.Lock()
+	epfd := l.epfd
+	l.epfd = -1
 	timers := l.timers
 	l.timers = nil
 	l.mu.Unlock()
@@ -209,10 +290,27 @@ func (l *Loop) Close() {
 		l.wakefd = -1
 	}
 	l.wakeMu.Unlock()
-	if l.epfd >= 0 {
-		_ = unix.Close(l.epfd)
-		l.epfd = -1
+	if epfd >= 0 {
+		_ = unix.Close(epfd)
 	}
+}
+
+func (l *Loop) epollFD() int {
+	l.mu.Lock()
+	fd := l.epfd
+	l.mu.Unlock()
+	return fd
+}
+
+func (l *Loop) setWaylandEvents(events uint32) {
+	l.mu.Lock()
+	if l.epfd >= 0 {
+		_ = unix.EpollCtl(l.epfd, unix.EPOLL_CTL_MOD, l.wlfd, &unix.EpollEvent{
+			Events: events,
+			Fd:     tagWayland,
+		})
+	}
+	l.mu.Unlock()
 }
 
 // IsMainThread reports whether the caller is running on the OS thread that created l.
@@ -284,7 +382,11 @@ func (l *Loop) Run() error {
 // Pending Go tasks are drained before polling, and the epoll wait uses timeout 0
 // when tasks ran or arrived so sustained Go work never starves compositor events.
 func (l *Loop) Step() error {
-	if l == nil || l.conn == nil || l.epfd < 0 {
+	if l == nil || l.conn == nil {
+		return wlx.ErrDestroyed
+	}
+	epfd := l.epollFD()
+	if epfd < 0 {
 		return wlx.ErrDestroyed
 	}
 
@@ -308,10 +410,7 @@ func (l *Loop) Step() error {
 	if err := l.conn.TryFlush(); err != nil {
 		if errors.Is(err, unix.EAGAIN) {
 			wantWrite = true
-			_ = unix.EpollCtl(l.epfd, unix.EPOLL_CTL_MOD, l.wlfd, &unix.EpollEvent{
-				Events: unix.EPOLLIN | unix.EPOLLOUT,
-				Fd:     tagWayland,
-			})
+			l.setWaylandEvents(unix.EPOLLIN | unix.EPOLLOUT)
 		} else {
 			l.conn.CancelRead()
 			return fmt.Errorf("wlx/loop: flush: %w", err)
@@ -322,13 +421,15 @@ func (l *Loop) Step() error {
 	if didTasks || l.hasPendingTasks() || l.quit.Load() {
 		timeout = 0
 	}
+	epfd = l.epollFD()
+	if epfd < 0 {
+		l.conn.CancelRead()
+		return wlx.ErrDestroyed
+	}
 	var events [16]unix.EpollEvent
-	n, err := unix.EpollWait(l.epfd, events[:], timeout)
+	n, err := unix.EpollWait(epfd, events[:], timeout)
 	if wantWrite {
-		_ = unix.EpollCtl(l.epfd, unix.EPOLL_CTL_MOD, l.wlfd, &unix.EpollEvent{
-			Events: unix.EPOLLIN,
-			Fd:     tagWayland,
-		})
+		l.setWaylandEvents(unix.EPOLLIN)
 	}
 	if err != nil {
 		l.conn.CancelRead()
@@ -338,8 +439,12 @@ func (l *Loop) Step() error {
 		return fmt.Errorf("wlx/loop: epoll_wait: %w", err)
 	}
 
+	type pendingTimer struct {
+		timer *Timer
+		gen   uint64
+	}
 	wlReadable := false
-	var firedTimers []*Timer
+	var pendingTimers []pendingTimer
 	for i := range n {
 		tag := events[i].Fd
 		switch {
@@ -350,8 +455,10 @@ func (l *Loop) Step() error {
 		case tag == tagWake:
 			l.drainWake()
 		case tag >= tagTimer0:
-			if t := l.timerForTag(tag); t != nil && t.drain() {
-				firedTimers = append(firedTimers, t)
+			if t := l.timerForTag(tag); t != nil {
+				if gen, ok := t.armedGen(); ok {
+					pendingTimers = append(pendingTimers, pendingTimer{timer: t, gen: gen})
+				}
 			}
 		}
 	}
@@ -367,9 +474,9 @@ func (l *Loop) Step() error {
 		l.conn.CancelRead()
 	}
 
-	for _, t := range firedTimers {
-		if t.onTick != nil {
-			t.onTick()
+	for _, pt := range pendingTimers {
+		if pt.timer.consumeIfCurrent(pt.gen) && pt.timer.onTick != nil {
+			pt.timer.onTick()
 		}
 	}
 	l.drainTasks()
@@ -380,13 +487,12 @@ func (l *Loop) Step() error {
 }
 
 func (l *Loop) timerForTag(tag int32) *Timer {
-	idx := int(tag - tagTimer0)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if idx < 0 || idx >= len(l.timers) {
+	if l.timers == nil {
 		return nil
 	}
-	return l.timers[idx]
+	return l.timers[tag]
 }
 
 func (l *Loop) drainWake() {

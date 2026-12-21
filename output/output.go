@@ -34,6 +34,9 @@ type Info struct {
 	LogicalW   int
 	LogicalH   int
 	HasLogical bool
+
+	v1Ready  bool
+	v1SyncCB core.Callback
 }
 
 // RotationDegrees converts the Wayland wl_output::transform enum (which defines
@@ -97,11 +100,13 @@ type Handler struct {
 
 // Manager tracks bound wl_output globals and automatically attaches zxdg_output_v1.
 type Manager struct {
-	conn         wlx.Transport
-	handler      Handler
-	xdgOutputMgr xdg.OutputManagerV1
-	outputs      map[uint32]*Info
-	closed       bool
+	conn             wlx.Transport
+	handler          Handler
+	xdgOutputMgr     xdg.OutputManagerV1
+	xdgOutputMgrName uint32
+	hasXdgOutputMgr  bool
+	outputs          map[uint32]*Info
+	closed           bool
 }
 
 // New creates a Manager bound to conn.
@@ -136,16 +141,22 @@ func (m *Manager) HandleGlobal(reg core.Registry, name uint32, iface string, ver
 					info.Label = model
 				}
 				info.Transform = transform
+				if out.Version() < 2 && info.v1Ready && !m.closed && m.handler.OnDone != nil {
+					m.handler.OnDone(info)
+				}
 			},
 			Mode: func(flags uint32, width, height, refresh int32) {
 				if flags&core.OutputModeCurrent != 0 {
 					info.Width = int(width)
 					info.Height = int(height)
 					info.RefreshHz = float64(refresh) / 1000.0
+					if out.Version() < 2 && info.v1Ready && !m.closed && m.handler.OnDone != nil {
+						m.handler.OnDone(info)
+					}
 				}
 			},
 			Done: func() {
-				if m.handler.OnDone != nil {
+				if !m.closed && m.handler.OnDone != nil {
 					m.handler.OnDone(info)
 				}
 			},
@@ -169,14 +180,22 @@ func (m *Manager) HandleGlobal(reg core.Registry, name uint32, iface string, ver
 			},
 		})
 		m.attachXdgOutput(info)
+		if out.Version() < 2 && info.XdgOutput.IsZero() {
+			m.scheduleV1Done(info)
+		}
 		return true
 
 	case xdg.OutputManagerV1Interface.Name:
+		if !m.xdgOutputMgr.IsZero() {
+			return true
+		}
 		obj, err := reg.Bind(name, &xdg.OutputManagerV1Interface, wlx.ClampVersion(m.conn, &xdg.OutputManagerV1Interface, ver, 3))
 		if err != nil {
 			return true
 		}
 		m.xdgOutputMgr = xdg.OutputManagerV1FromObject(obj)
+		m.xdgOutputMgrName = name
+		m.hasXdgOutputMgr = true
 		for _, info := range m.outputs {
 			m.attachXdgOutput(info)
 		}
@@ -187,9 +206,16 @@ func (m *Manager) HandleGlobal(reg core.Registry, name uint32, iface string, ver
 	}
 }
 
-// HandleGlobalRemove removes and releases the output matching registry name.
+// HandleGlobalRemove removes and releases the output or zxdg_output_manager_v1 matching registry name.
 func (m *Manager) HandleGlobalRemove(name uint32) {
 	if m.closed {
+		return
+	}
+	if !m.xdgOutputMgr.IsZero() && m.hasXdgOutputMgr && m.xdgOutputMgrName == name {
+		_ = m.xdgOutputMgr.Destroy()
+		m.xdgOutputMgr = xdg.OutputManagerV1{}
+		m.xdgOutputMgrName = 0
+		m.hasXdgOutputMgr = false
 		return
 	}
 	for id, info := range m.outputs {
@@ -209,6 +235,10 @@ func releaseOutputInfo(info *Info) {
 	if info == nil {
 		return
 	}
+	if !info.v1SyncCB.IsZero() {
+		info.v1SyncCB.DestroyProxy()
+		info.v1SyncCB = core.Callback{}
+	}
 	if !info.XdgOutput.IsZero() {
 		_ = info.XdgOutput.Destroy()
 		info.XdgOutput = xdg.OutputV1{}
@@ -221,6 +251,37 @@ func releaseOutputInfo(info *Info) {
 		}
 		info.Output = core.Output{}
 	}
+}
+
+func (m *Manager) scheduleV1Done(info *Info) {
+	if m.closed || m.conn == nil || info == nil || info.Output.IsZero() {
+		return
+	}
+	if !info.v1SyncCB.IsZero() {
+		info.v1SyncCB.DestroyProxy()
+		info.v1SyncCB = core.Callback{}
+	}
+	cb, err := core.DisplayFromObject(m.conn.Display()).Sync()
+	if err != nil {
+		return
+	}
+	outID := info.Output.ID()
+	info.v1SyncCB = cb
+	cb.SetListener(core.CallbackListener{
+		Done: func(uint32) {
+			if info.v1SyncCB.ID() == cb.ID() {
+				info.v1SyncCB = core.Callback{}
+			}
+			if m.closed || m.outputs[outID] != info {
+				return
+			}
+			info.v1Ready = true
+			if m.handler.OnDone != nil {
+				m.handler.OnDone(info)
+			}
+		},
+	})
+	_ = m.conn.TryFlush()
 }
 
 func (m *Manager) attachXdgOutput(info *Info) {
@@ -246,8 +307,13 @@ func (m *Manager) attachXdgOutput(info *Info) {
 		Done: func() {
 			// zxdg_output_v1 v1/v2 signal completion via xdg_output.done; v3+ deprecates
 			// it in favor of wl_output.done.
-			if xo.Version() < 3 && !m.closed && m.handler.OnDone != nil {
-				m.handler.OnDone(info)
+			if xo.Version() < 3 && !m.closed {
+				if info.Output.Version() < 2 {
+					info.v1Ready = true
+				}
+				if m.handler.OnDone != nil {
+					m.handler.OnDone(info)
+				}
 			}
 		},
 		Name: func(connector string) {
@@ -266,6 +332,11 @@ func (m *Manager) attachXdgOutput(info *Info) {
 			}
 		},
 	})
+	// zxdg_output_v1 v3+ omits xdg_output.done in favor of wl_output.done, which
+	// wl_output v1 never sends; use wl_display.sync to emit initial completion.
+	if info.Output.Version() < 2 && xo.Version() >= 3 {
+		m.scheduleV1Done(info)
+	}
 }
 
 // ByID returns the tracked output Info for a wl_output object ID, or nil.
@@ -354,4 +425,6 @@ func (m *Manager) Close() {
 		_ = m.xdgOutputMgr.Destroy()
 		m.xdgOutputMgr = xdg.OutputManagerV1{}
 	}
+	m.xdgOutputMgrName = 0
+	m.hasXdgOutputMgr = false
 }
