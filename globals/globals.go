@@ -6,6 +6,7 @@ package globals
 
 import (
 	"fmt"
+	"slices"
 
 	"ekesti.dev/wlx"
 	"ekesti.dev/wlx/proto/core"
@@ -70,6 +71,24 @@ func Bind(conn wlx.Transport, handlers ...Handler) (*Globals, error) {
 			g.removers = append(g.removers, rh)
 		}
 	}
+	type advertisedGlobal struct {
+		name  uint32
+		iface string
+		ver   uint32
+	}
+	var initial []advertisedGlobal
+	reg.SetListener(core.RegistryListener{
+		Global: func(name uint32, iface string, ver uint32) {
+			initial = append(initial, advertisedGlobal{name: name, iface: iface, ver: ver})
+		},
+		GlobalRemove: func(name uint32) {
+			initial = slices.DeleteFunc(initial, func(ag advertisedGlobal) bool { return ag.name == name })
+		},
+	})
+	if err := conn.Roundtrip(); err != nil {
+		return nil, fmt.Errorf("wlx/globals: initial roundtrip: %w", err)
+	}
+
 	reg.SetListener(core.RegistryListener{
 		Global: g.handleGlobal,
 		GlobalRemove: func(name uint32) {
@@ -78,10 +97,21 @@ func Bind(conn wlx.Transport, handlers ...Handler) (*Globals, error) {
 			}
 		},
 	})
-	for range 2 {
-		if err := conn.Roundtrip(); err != nil {
-			return nil, fmt.Errorf("wlx/globals: initial roundtrip: %w", err)
+	// Dispatch manager globals before wl_seat so seat-dependent handlers (such as
+	// data.Device choosing ext_data_control_v1 over zwlr_data_control_v1) see all
+	// advertised managers before creating seat devices.
+	for _, ag := range initial {
+		if ag.iface != core.SeatInterface.Name {
+			g.handleGlobal(ag.name, ag.iface, ag.ver)
 		}
+	}
+	for _, ag := range initial {
+		if ag.iface == core.SeatInterface.Name {
+			g.handleGlobal(ag.name, ag.iface, ag.ver)
+		}
+	}
+	if err := conn.Roundtrip(); err != nil {
+		return nil, fmt.Errorf("wlx/globals: initial roundtrip: %w", err)
 	}
 	return g, nil
 }

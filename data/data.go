@@ -633,18 +633,15 @@ func (d *Device) initDataControl() {
 	if d.closed || d.seat.IsZero() {
 		return
 	}
+	// Never destroy a live zwlr_data_control_device_v1 to hot-swap to ext:
+	// under libwayland-client, destroying a proxy while server-created
+	// data_offer(new_id) events may be in flight turns it into WL_ZOMBIE_OBJECT,
+	// discarding those new_ids without advancing server_entries and causing
+	// EINVAL ("not a valid new object id") on the next live data_offer.
+	if !d.extDev.IsZero() || !d.wlrDev.IsZero() {
+		return
+	}
 	if !d.extMgr.IsZero() {
-		if !d.extDev.IsZero() {
-			return
-		}
-		// Upgrade from zwlr_data_control_v1 if it was bound before ext arrived.
-		if !d.wlrDev.IsZero() {
-			if _, ownsWlr := d.ownedSrc.(wlr.DataControlSourceV1); ownsWlr {
-				return
-			}
-			_ = d.wlrDev.Destroy()
-			d.wlrDev = wlr.DataControlDeviceV1{}
-		}
 		dev, err := d.extMgr.GetDataDevice(d.seat)
 		if err != nil {
 			return
@@ -667,7 +664,7 @@ func (d *Device) initDataControl() {
 		})
 		return
 	}
-	if !d.wlrMgr.IsZero() && d.wlrDev.IsZero() {
+	if !d.wlrMgr.IsZero() {
 		dev, err := d.wlrMgr.GetDataDevice(d.seat)
 		if err != nil {
 			return
@@ -683,6 +680,7 @@ func (d *Device) initDataControl() {
 			Finished: func() {
 				_ = d.wlrDev.Destroy()
 				d.wlrDev = wlr.DataControlDeviceV1{}
+				d.initDataControl()
 			},
 			PrimarySelection: func(offer wlr.DataControlOfferV1) {
 				d.dropOffer(offer.ID())
