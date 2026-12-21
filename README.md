@@ -1,4 +1,4 @@
-### wlx
+## wlx
 
 [![Docs](https://img.shields.io/badge/docs-wlx.ekesti.dev-4ecdc4)](https://wlx.ekesti.dev)
 [![CI](https://github.com/ekesti/wlx/actions/workflows/ci.yml/badge.svg)](https://github.com/ekesti/wlx/actions/workflows/ci.yml)
@@ -9,7 +9,7 @@ Dual-backend Wayland client protocol library and DMA-BUF presentation toolkit fo
 - **Two backends, one API:** pure-Go Unix socket transport (`wire`, zero `libwayland-client.so` dependency, zero-alloc hot paths) and no-`cgo` `libwayland-client.so` transport (`sys` via [`purego`](https://github.com/ebitengine/purego) and [`c0`](https://c0.ekesti.dev)) with `RawDisplay()` / `RawSurface()` for Vulkan and EGL WSI.
 - **Complete desktop plumbing:** generated `core`, `xdg`, `wp`, `zwp`, and `wlr` bindings plus `dmabuf` (v4 feedback tranches and pure-Go DRM syncobj explicit sync), `shm`, `globals`, `loop`, `output`, `seat`, `xkb`, `ime`, `data`, `surface`, and `cmd/wlx-gen`.
 
-#### Quick Start
+### Quick Start
 
 ```sh
 go get ekesti.dev/wlx
@@ -36,11 +36,13 @@ if err != nil {
 fmt.Printf("backend=%s compositor=%d\n", conn.BackendName(), g.Compositor.ID())
 ```
 
-#### Links
+### Links
 
 - [Documentation](https://wlx.ekesti.dev)
 - [Benchmarks](https://wlx.ekesti.dev/guides/benchmarks)
 
 ### License
 
-[MIT](LICENSE). Made by [Ray](https://github.com/so1ve) & [Ekesti Labs](https://github.com/ekesti) with ♥️
+Copyright © 2026 [Ray](https://github.com/so1ve) ([Ekesti Labs](https://github.com/ekesti))
+
+`wlx` is licensed under the [MIT License](LICENSE).
