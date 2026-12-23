@@ -371,7 +371,6 @@ func (c *Client) SyncErr(st State) error {
 				if enableErr := c.ti.Enable(); enableErr != nil {
 					return enableErr
 				}
-				sentEnable = true
 			}
 			nextSentSurrounding = false
 		} else {

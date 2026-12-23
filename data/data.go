@@ -154,7 +154,7 @@ func (o *Offer) ReadLimited(mime string, timeout time.Duration, maxBytes int64) 
 	if err != nil {
 		return nil, err
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	// Ensure the receive request actually reached the compositor within deadline
 	// without blocking past timeout on a full Wayland socket.
 	if err := flushUntil(o.conn, deadline); err != nil {
