@@ -264,3 +264,98 @@ func TestIMEGlobalRemoveSeatReplacementAndSyncErrors(t *testing.T) {
 		t.Fatalf("SyncErr after Close = %v, want ErrDestroyed", err)
 	}
 }
+
+func TestDeferredSyncErrorSurfacedViaHandlerAndPreservesReset(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	defer unix.Close(fds[1])
+	conn, err := wire.ConnectFD(fds[0])
+	if err != nil {
+		t.Fatalf("ConnectFD: %v", err)
+	}
+	defer conn.Close()
+
+	var client *ime.Client
+	var gotSyncErrs []error
+	step := 0
+	client = ime.New(conn, ime.Handler{
+		Done: func(_ ime.Event) {
+			step++
+			switch step {
+			case 1:
+				// Two deferred syncs in one Done: first requests Reset=true, second
+				// keeps Enabled=true with Reset=false and an unmarshallable NUL byte.
+				// Reset must be preserved (so it flushes even on mismatched serial) and
+				// the marshalling error must be surfaced to Handler.SyncError.
+				_ = client.SyncErr(ime.State{Enabled: true, Reset: true})
+				_ = client.SyncErr(ime.State{
+					Enabled:        true,
+					HasSurrounding: true,
+					Surrounding:    "bad\x00nul",
+					CursorByte:     3,
+					AnchorByte:     3,
+				})
+			case 2:
+				// Valid deferred sync on matching serial must NOT invoke SyncError.
+				_ = client.SyncErr(ime.State{
+					Enabled:        true,
+					HasSurrounding: true,
+					Surrounding:    "clean",
+					CursorByte:     5,
+					AnchorByte:     5,
+				})
+			}
+		},
+		SyncError: func(err error) {
+			gotSyncErrs = append(gotSyncErrs, err)
+		},
+	})
+	defer client.Close()
+
+	disp := core.DisplayFromObject(conn.Display())
+	reg, _ := disp.GetRegistry()
+	seatObj, _ := reg.Bind(1, &core.SeatInterface, 1)
+	if !client.HandleGlobal(reg, 2, zwp.TextInputManagerV3Interface.Name, 1) {
+		t.Fatal("HandleGlobal did not claim text_input_manager_v3")
+	}
+	client.BindSeat(core.SeatFromObject(seatObj))
+	if err := client.SyncErr(ime.State{Enabled: true, HasSurrounding: true, Surrounding: "init", CursorByte: 4, AnchorByte: 4}); err != nil {
+		t.Fatalf("initial SyncErr: %v", err)
+	}
+	_ = conn.Flush()
+	_ = drainOps(fds[1])
+
+	const tiID = 5
+	sendDone := func(serial uint32) {
+		var ev []byte
+		ev = binary.LittleEndian.AppendUint32(ev, tiID)
+		ev = binary.LittleEndian.AppendUint32(ev, (12<<16)|5) // done opcode 5
+		ev = binary.LittleEndian.AppendUint32(ev, serial)
+		if _, err := unix.Write(fds[1], ev); err != nil {
+			t.Fatalf("write done(%d): %v", serial, err)
+		}
+		if err := conn.ReadEvents(); err != nil {
+			t.Fatalf("ReadEvents: %v", err)
+		}
+		if err := conn.DispatchPending(); err != nil {
+			t.Fatalf("DispatchPending: %v", err)
+		}
+	}
+
+	// Step 1: mismatched serial 0 != commitSerial 1, but preserved Reset=true forces
+	// immediate flush -> embedded NUL fails SetSurroundingText -> SyncError receives it.
+	sendDone(0)
+	if len(gotSyncErrs) != 1 || gotSyncErrs[0] == nil {
+		t.Fatalf("SyncError calls after step 1 = %v, want 1 non-nil error", gotSyncErrs)
+	}
+	_ = conn.Flush()
+	_ = drainOps(fds[1])
+
+	// Step 2: matching serial 2 (initial commit 1 + step 1 commit 2) -> valid deferred sync succeeds.
+	sendDone(2)
+	if len(gotSyncErrs) != 1 {
+		t.Fatalf("SyncError calls after clean step 2 = %v, want still 1", gotSyncErrs)
+	}
+}

@@ -54,9 +54,10 @@ type State struct {
 // Handler receives zwp_text_input_v3 focus and committed IME events.
 // Every callback is optional.
 type Handler struct {
-	Enter func(surface core.Surface)
-	Leave func(surface core.Surface)
-	Done  func(ev Event)
+	Enter     func(surface core.Surface)
+	Leave     func(surface core.Surface)
+	Done      func(ev Event)
+	SyncError func(err error)
 }
 
 // Client manages zwp_text_input_manager_v3 and a per-seat zwp_text_input_v3 object.
@@ -287,7 +288,9 @@ func (c *Client) init() {
 			if c.syncDeferred && (serial == c.commitSerial || !c.deferredSt.Enabled || c.deferredSt.Reset) {
 				st := c.deferredSt
 				c.syncDeferred = false
-				_ = c.SyncErr(st)
+				if err := c.SyncErr(st); err != nil && c.handler.SyncError != nil {
+					c.handler.SyncError(err)
+				}
 			}
 		},
 	})
@@ -312,6 +315,9 @@ func (c *Client) SyncErr(st State) error {
 		return nil
 	}
 	if c.inDone {
+		if c.syncDeferred && c.deferredSt.Reset && st.Enabled {
+			st.Reset = true
+		}
 		c.deferredSt = st
 		c.syncDeferred = true
 		return nil
